@@ -15,6 +15,10 @@ projection_config <- list(
   emep_input = p("emission","emep","projection","s02.rearrange","emission_{year}.txt"),
   emep_columns = c("pollutant","sector","country","lon","lat","emission_tonne"),
   emep_total_codes = c("ALL_SECTORS","ALL","TOTAL"),
+  # FALSE matches the compliance preparation: omit missing emission records, report counts.
+  # Only change to TRUE if the data owner confirms that a blank field means zero.
+  emep_blank_as_zero = FALSE,
+  naei_baseline_area = p("emission","naei_area","s01.area_defra","s02.project","out_{year}"),
   naei_area = p("emission","naei_projections","s01.project_rearrange","{year}"),
   naei_point = p("emission","naei_point_projection","s01.project","point_ems_all_meta_large_small_with_snapid_2025_2030_2035_2040_projected.csv"),
   naei_point_factors = p("emission","naei_point_projection","s01.project","point_source_projection_factors_2030_2035_2040.csv"),

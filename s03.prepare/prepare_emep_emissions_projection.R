@@ -9,34 +9,51 @@ if(is.null(cfg$emep_baseline_input)) stop("Set emep_baseline_input in your local
 baseline_file <- year_path(cfg$emep_baseline_input,baseline)
 if(!file.exists(baseline_file))stop("Required EMEP reference file missing: ",baseline_file)
 with_stage(cfg,"shinyapp_emep_emissions_projection",function(stage,qc) {
-  rows <- list(); locations <- list(); meta <- list()
+  rows <- list(); locations <- list(); meta <- list(); missing_records <- list()
   for(y in emep_years) {
     p <- if(y==baseline)baseline_file else year_path(cfg$emep_input,y)
     if(!file.exists(p)) {qc_add(qc,"info","EMEP",y,p,"File not available yet.");next}
     cat("Reading",p,"\n")
     tryCatch({
-      # The existing compliance input is headerless and whitespace-separated.
-      # If fast whitespace autodetection fails, use a strict whitespace reader.
+      # Compliance files may contain a blank final emission field. Read/pad that
+      # field without losing the entire year; still reject missing required keys or coordinates.
       d <- tryCatch({
-        x <- withCallingHandlers(data.table::fread(p,header=FALSE,sep="auto",quote="",fill=FALSE,showProgress=FALSE),warning=function(w)stop(conditionMessage(w)))
+        x <- withCallingHandlers(data.table::fread(p,header=FALSE,sep="auto",quote="",fill=TRUE,
+          na.strings=c("","NA","NaN"),colClasses="character",showProgress=FALSE),
+          warning=function(w)stop(conditionMessage(w)))
         if(ncol(x)!=6L)stop("Expected six columns.")
         x
       },error=function(e){
-        cat("Falling back to strict whitespace reader:",conditionMessage(e),"\n")
+        cat("Falling back to whitespace reader with blank-field support:",conditionMessage(e),"\n")
         data.table::as.data.table(read.table(p,header=FALSE,sep="",quote="",comment.char="",
-          fill=FALSE,colClasses=c("character","character","character","numeric","numeric","numeric")))
+          fill=TRUE,col.names=cfg$emep_columns,colClasses=rep("character",6),
+          na.strings=c("","NA","NaN"),row.names=NULL,stringsAsFactors=FALSE))
       })
       if(ncol(d)!=6L) stop("Expected 6 columns: pollutant sector country lon lat emissions.")
       setnames(d,cfg$emep_columns)
+      records_read<-nrow(d)
+      if(!records_read)stop("Empty EMEP input.")
+      raw_emission<-trimws(d$emission_tonne)
+      blank<-is.na(raw_emission)|toupper(raw_emission)%in%c("","NA","NAN")
       d[, `:=`(pollutant=toupper(trimws(as.character(pollutant))),sector=trimws(as.character(sector)),
-          country=toupper(trimws(as.character(country))),lon=as.numeric(lon),lat=as.numeric(lat),
-          emission_tonne=as.numeric(emission_tonne))]
-      bad <- !is.finite(d$lon)|!is.finite(d$lat)|!is.finite(d$emission_tonne)|
+          country=toupper(trimws(as.character(country))),lon=suppressWarnings(as.numeric(lon)),
+          lat=suppressWarnings(as.numeric(lat)),emission_tonne=suppressWarnings(as.numeric(raw_emission)))]
+      bad <- !is.finite(d$lon)|!is.finite(d$lat)|(!blank&!is.finite(d$emission_tonne))|
         abs(d$lon)>180|abs(d$lat)>90|is.na(d$pollutant)|!nzchar(d$pollutant)|
         is.na(d$sector)|!nzchar(d$sector)|is.na(d$country)|!nzchar(d$country)
-      if(any(bad)) stop(sprintf("%d malformed record(s); year omitted to avoid partial totals.",sum(bad)))
-      if(!nrow(d)) stop("Empty EMEP input.")
+      if(any(bad))stop(sprintf("%d malformed record(s) with missing keys, invalid coordinates or nonnumeric nonblank emissions; year omitted.",sum(bad)))
+      n_blank<-sum(blank)
       d[,year:=as.integer(y)]
+      missing_tab<-d[blank,.(n_blank_records=.N),by=.(year,pollutant,sector,country)]
+      # Use all valid coordinates for stable markers; blank emissions have no mass value.
+      loc<-unique(d[,.(country,lon,lat)])
+      if(n_blank){
+        zero<-isTRUE(cfg$emep_blank_as_zero)
+        qc_add(qc,"warning","EMEP",y,p,sprintf("%s of %s records have blank/NA emissions; %s.",n_blank,records_read,
+          if(zero)"set to zero under the explicit configuration" else "excluded from sums (compliance convention); totals represent known emissions"))
+        if(zero)d[blank,emission_tonne:=0] else d<-d[!blank]
+      }
+      if(!nrow(d))stop("No records with finite emissions after removing blank fields.")
       a <- d[,.(emission_tonne=sum(emission_tonne),n_records=.N),by=.(year,pollutant,sector,country)]
       # Do not double-count an explicitly supplied aggregate sector.
       is_total <- toupper(a$sector) %in% toupper(cfg$emep_total_codes)
@@ -55,9 +72,11 @@ with_stage(cfg,"shinyapp_emep_emissions_projection",function(stage,qc) {
           totals <- rbind(totals,fallback,use.names=TRUE)
         }
       }
-      locations[[length(locations)+1L]] <- unique(d[,.(country,lon,lat)])
+      locations[[length(locations)+1L]] <- loc
+      missing_records[[length(missing_records)+1L]]<-missing_tab
       rows[[length(rows)+1L]] <- rbind(individual,totals,use.names=TRUE)
-      meta[[length(meta)+1L]] <- data.frame(year=y,records=nrow(d),unit="tonne",input_file=basename(p))
+      meta[[length(meta)+1L]] <- data.frame(year=y,records_read=records_read,records_used=nrow(d),
+        blank_emission_records=n_blank,blank_as_zero=isTRUE(cfg$emep_blank_as_zero),unit="tonne",input_file=basename(p))
       rm(d)
     },error=function(e)qc_add(qc,"error","EMEP",y,p,conditionMessage(e)))
   }
@@ -88,5 +107,8 @@ with_stage(cfg,"shinyapp_emep_emissions_projection",function(stage,qc) {
   write_csv(cp,file.path(stage,"country_points.csv"))
   write_csv(totals,file.path(stage,"summary_table.csv"))
   write_csv(bind_rows(meta),file.path(stage,"metadata.csv"))
+  blank_tab<-bind_rows(missing_records)
+  if(!nrow(blank_tab))blank_tab<-data.table(year=integer(),pollutant=character(),sector=character(),country=character(),n_blank_records=integer())
+  write_csv(blank_tab,file.path(stage,"blank_emission_records.csv"))
   write_csv(data.frame(year=emep_years,role=ifelse(emep_years==baseline,"baseline","projection")),file.path(stage,"years.csv"))
 })

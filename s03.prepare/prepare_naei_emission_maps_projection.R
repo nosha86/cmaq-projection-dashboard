@@ -3,6 +3,11 @@ script <- sub("^--file=","",grep("^--file=",commandArgs(FALSE),value=TRUE)[1])
 root <- normalizePath(file.path(dirname(script),".."),mustWork=TRUE)
 source(file.path(root,"s03.prepare","common.R"))
 cfg <- load_projection_config(root)
+baseline_year <- as.integer(cfg$baseline_year)
+area_years <- sort(unique(c(baseline_year,cfg$years)))
+if(is.null(cfg$naei_baseline_area))stop("Set naei_baseline_area in your local config, or use updated config.R.")
+base_dir <- year_path(cfg$naei_baseline_area,baseline_year)
+if(!dir.exists(base_dir))stop("Required NAEI area reference directory missing: ",base_dir)
 
 parse_area <- function(path,year) {
   m <- regmatches(basename(path),regexec("^(.+)_([[:alnum:].]+)_([0-9]{4})\\.tif$",
@@ -13,7 +18,7 @@ parse_area <- function(path,year) {
   list(p=p,sector=tolower(m[2]),year=year)
 }
 with_stage(cfg,"shinyapp_naei_emission_maps_projection",function(stage,qc) {
-  rows <- list(); country_rows <- list(); seen <- character()
+  rows <- list(); country_rows <- list(); seen <- character(); baseline_layers <- list()
   country <- NULL; zone_cache <- new.env(parent=emptyenv())
   if(file.exists(cfg$uk_country_shp)) {
     country <- tryCatch({
@@ -38,8 +43,8 @@ with_stage(cfg,"shinyapp_naei_emission_maps_projection",function(stage,qc) {
           sector_description=sector_label(inf$sector),unit=lookup(inf$p,naei_species,"unit"),
           country=cn[as.integer(z[[1]])],emission=z[[2]])
   }
-  for(y in cfg$years) {
-    dir <- year_path(cfg$naei_area,y)
+  for(y in area_years) {
+    dir <- if(y==baseline_year)base_dir else year_path(cfg$naei_area,y)
     if(!dir.exists(dir)) {qc_add(qc,"info","NAEI_AREA",y,dir,"Directory not available yet.");next}
     files <- list.files(dir,pattern="\\.tif$",full.names=TRUE,ignore.case=TRUE)
     if(!length(files)) qc_add(qc,"info","NAEI_AREA",y,dir,"No GeoTIFFs yet.")
@@ -52,10 +57,16 @@ with_stage(cfg,"shinyapp_naei_emission_maps_projection",function(stage,qc) {
       tryCatch({
         r <- open_raster(p)
         group <- if(inf$sector %in% sprintf("a%02d",1:11)) "main" else "subsector"
+        layer_key <- paste(inf$p,inf$sector,sep="|")
+        base_path <- baseline_layers[[layer_key]]
+        grid_matches <- if(y==baseline_year)TRUE else if(is.null(base_path))NA else
+          tryCatch(same_grid(r,terra::rast(base_path)),error=function(e)FALSE)
+        if(isFALSE(grid_matches))qc_add(qc,"warning","NAEI_AREA",y,p,"Native grid differs from reference; cell-to-cell change unavailable.")
         item <- write_layer(r,stage,"AREA",y,"naei",inf$p,inf$sector,naei_species,p,
-                extra=list(aq_group=inf$sector,group_type=group,sector_description=sector_label(inf$sector)),
+                extra=list(aq_group=inf$sector,group_type=group,sector_description=sector_label(inf$sector),grid_match_reference=grid_matches),
                 preview=TRUE,max_cells=cfg$max_preview_cells)
         rows[[length(rows)+1L]] <- item
+        if(y==baseline_year)baseline_layers[[layer_key]]<-file.path(stage,item$file[1])
         tryCatch({
           cs <- country_sum(r,inf)
           if(!is.null(cs) && nrow(cs)) country_rows[[length(country_rows)+1L]] <- cs
@@ -70,6 +81,9 @@ with_stage(cfg,"shinyapp_naei_emission_maps_projection",function(stage,qc) {
           display_file=character(),n_valid=integer(),minimum=numeric(),maximum=numeric(),mean=numeric(),
           p95=numeric(),q98_abs=numeric(),total=numeric(),group_type=character(),sector_description=character())
   }
+  if(!nrow(idx)||!baseline_year%in%idx$year)
+    stop("No finite NAEI area reference rasters prepared from ",base_dir,
+         ". Expected sector_species_",baseline_year,".tif filenames. Previous data retained.")
   write_index(idx,stage)
   area_summary <- idx[,.(year,pollutant_tag,pollutant,aq_group=sector,group_type,sector_description,unit,area_emission=total)]
   main_summary <- area_summary[group_type=="main"]
@@ -86,11 +100,13 @@ with_stage(cfg,"shinyapp_naei_emission_maps_projection",function(stage,qc) {
   write_csv(country_tab,file.path(stage,"country_totals.csv"))
   # Descriptive year-to-year ratios of already projected rasters, not inputs to a second projection.
   if(nrow(area_summary)) {
-    basey <- min(cfg$years)
+    basey <- baseline_year
     baseline <- area_summary[year==basey,.(pollutant_tag,aq_group,unit,base_emission=area_emission)]
     ratios <- merge(area_summary,baseline,by=c("pollutant_tag","aq_group","unit"),all.x=TRUE)
     ratios[, `:=`(reference_year=basey,ratio_to_reference=ifelse(is.finite(base_emission)&base_emission>0,
-          area_emission/base_emission,NA_real_))]
+          area_emission/base_emission,NA_real_),change_from_reference=area_emission-base_emission,
+          percent_change_from_reference=ifelse(is.finite(base_emission)&base_emission>0,
+          100*(area_emission-base_emission)/base_emission,NA_real_))]
   } else ratios <- data.table(year=integer(),pollutant_tag=character(),aq_group=character(),ratio_to_reference=numeric())
   write_csv(ratios,file.path(stage,"scaling_factors.csv"))
 
@@ -169,7 +185,9 @@ with_stage(cfg,"shinyapp_naei_emission_maps_projection",function(stage,qc) {
     },error=function(e)qc_add(qc,"error","NAEI_FACTORS","",cfg$naei_point_factors,conditionMessage(e)))
   } else qc_add(qc,"info","NAEI_FACTORS","",cfg$naei_point_factors,"Point factor file unavailable.")
   write_csv(factors,file.path(stage,"point_factors.csv"))
-  write_csv(data.frame(year=sort(unique(c(cfg$baseline_year,cfg$years,point_totals$year)))),
+  all_years<-sort(unique(c(area_years,point_totals$year)))
+  write_csv(data.frame(year=all_years,role=ifelse(all_years==baseline_year,"baseline","projection"),
+                      area_year=all_years%in%area_years,point_year=all_years%in%unique(c(baseline_year,cfg$years,point_totals$year))),
             file.path(stage,"years.csv"))
   if(!nrow(idx)&&!nrow(point_totals)&&!nrow(factors)) stop("No NAEI data prepared.")
 })

@@ -49,17 +49,20 @@ local({
   for(y in c(cfg$baseline_year,cfg$years)) {
     p<-replace_year(if(y==cfg$baseline_year)cfg$emep_baseline_input else cfg$emep_input,y);dir.create(dirname(p),recursive=TRUE,showWarnings=FALSE)
     writeLines(c("CO PublicPower AM 44.55 40.05 2.0", "CO RoadTransport AM 44.65 40.15 3.0",
-                 "CO ALL_SECTORS AM 44.55 40.05 5.0","CO RoadTransport GB -0.05 51.55 4.0"),p)
+                 "CO ALL_SECTORS AM 44.55 40.05 5.0","CO RoadTransport GB -0.05 51.55 4.0",
+                 "CO RoadTransport AM 44.65 40.15 "),p)
   }
   run("emep_emissions")
   dir<-getdir("emep_emissions")
   z<-fread(file.path(dir,"map_totals.csv"));p<-fread(file.path(dir,"country_points.csv"))
   stopifnot(all(c(cfg$baseline_year,cfg$years)%in%z$year),all(z[sector=="ALL_SECTORS"&country=="AM",emission_tonne]==5),
             abs(p[country=="AM",lon]-44.6)<1e-9,abs(p[country=="AM",lat]-40.1)<1e-9)
-  # NAEI: actual point emissions include 2025, annual values, missing coordinates and factors.
-  for(y in cfg$years) {
-    create_raster(replace_year(cfg$naei_area,y),paste0("a07_nox_",y,".tif"),c(1,2,3,4,5,NA))
-    create_raster(replace_year(cfg$naei_area,y),paste0("amjr_nox_",y,".tif"),rep(1,6))
+  stopifnot(all(fread(file.path(dir,"metadata.csv"))$blank_emission_records==1L))
+  # NAEI: area baseline and point reference, missing coordinates and factors.
+  for(y in c(cfg$baseline_year,cfg$years)) {
+    area_dir<-replace_year(if(y==cfg$baseline_year)cfg$naei_baseline_area else cfg$naei_area,y)
+    create_raster(area_dir,paste0("a07_nox_",y,".tif"),c(1,2,3,4,5,NA))
+    create_raster(area_dir,paste0("amjr_nox_",y,".tif"),rep(1,6))
   }
   dir.create(dirname(cfg$naei_point),recursive=TRUE,showWarnings=FALSE)
   fwrite(data.table(short_poll_name=c("NOX","NOX"),snapid=c(7,7),Easting=c(530000,NA),Northing=c(180000,NA),
@@ -69,7 +72,7 @@ local({
   run("naei_emission_maps")
   dir<-getdir("naei_emission_maps")
   a<-fread(file.path(dir,"summary_totals.csv"));p<-fread(file.path(dir,"point_totals.csv"))
-  stopifnot(all(a[aq_group=="a07",area_emission]==15),all(a[aq_group=="amjr",area_emission]==6),
+  stopifnot(cfg$baseline_year%in%a$year,all(a[aq_group=="a07",area_emission]==15),all(a[aq_group=="amjr",area_emission]==6),
             p[aq_group=="ALL_POINT"&year==2025,point_source_emission]==12,
             p[aq_group=="ALL_POINT"&year==2030,unmapped_emission]==2,
             p[aq_group=="ALL_POINT"&year==2040,point_source_emission]==5)

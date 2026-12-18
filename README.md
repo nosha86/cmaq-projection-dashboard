@@ -8,7 +8,7 @@ Air quality and emissions projections for DEFRA's 2030, 2035 and 2040 scenario y
 |---|---|
 | `shinyapp_cmaq_maps_projection` | UK10 and UK2 total concentration, ISAM source contribution, absolute change and percentage change against the matching 2025 grid. |
 | `shinyapp_emep_emissions_projection` | EMEP annual emissions by country, pollutant, GNFR sector and year, with a fixed 2025 reference. |
-| `shinyapp_naei_emission_maps_projection` | NAEI area and point emissions, SNAP sectors and subsectors, country totals, projection factors and year comparisons. |
+| `shinyapp_naei_emission_maps_projection` | NAEI area and point emissions with actual 2025 references, SNAP sectors and subsectors, country totals, projection factors and year comparisons. |
 | `shinyapp_main_projection` | Portal with links to the three deployed Shiny applications. |
 
 Each map page uses a common colour scale across available years, comparable side-by-side maps and synchronized pan/zoom. Missing layers are identified, not replaced by zero. All calculations use the source grid or annual emissions values, not the Web Mercator display image.
@@ -94,12 +94,13 @@ The default `config.R` expects this layout relative to `CMAQ_DEFRA_ROOT`:
 | Projection ISAM maps | `cmaq_proj_2030/postproc/s04.raster_isam/s02.raster/out_{year}/` |
 | EMEP 2025 reference | `emission/emep/2025/s03.rearrange/emission_2025_dashboard.txt` |
 | EMEP projections | `emission/emep/projection/s02.rearrange/emission_{year}.txt` |
-| NAEI area | `emission/naei_projections/s01.project_rearrange/{year}/` |
+| NAEI 2025 area reference | `emission/naei_area/s01.area_defra/s02.project/out_2025/` |
+| NAEI projection area | `emission/naei_projections/s01.project_rearrange/{year}/` |
 | NAEI points | `emission/naei_point_projection/s01.project/point_ems_all_meta_large_small_with_snapid_2025_2030_2035_2040_projected.csv` |
 | NAEI point factors | `emission/naei_point_projection/s01.project/point_source_projection_factors_2030_2035_2040.csv` |
 | Optional UK country polygons | `gis_new/uk_gis/uk_by_conuntry.shp` (NAME field) |
 
-Total files follow `defra_no2_cmaq_uk10_2030.tif`; ISAM files follow `defra_no2_PNT_sa_uk2_2030.tif`. Both domain codes are discovered. NAEI area files follow the original compliance convention `a07_nox_2030.tif` or `subsector_species_YYYY.tif`, directly under each annual directory. The preparation records unexpected or unreadable layers; review the log before deploying. If your actual NAEI names are different, update the parser or correct the filenames first. EMEP is a headerless whitespace-separated file with columns pollutant, sector, country, longitude, latitude and annual emission in tonnes. The point CSV is expected to contain `short_poll_name`, `snapid`, `Easting`, `Northing` and the projected `EmsToUse_YYYY` columns.
+Total files follow `defra_no2_cmaq_uk10_2030.tif`; ISAM files follow `defra_no2_PNT_sa_uk2_2030.tif`. Both domain codes are discovered. NAEI area files follow the original compliance convention `a07_nox_2030.tif` or `subsector_species_YYYY.tif`, directly under each annual directory. The preparation records unexpected or unreadable layers; review the log before deploying. If your actual NAEI names are different, update the parser or correct the filenames first. EMEP is a headerless whitespace-separated file with columns pollutant, sector, country, longitude, latitude and annual emission in tonnes. A missing final emission field is accepted; by default the blank record contributes no numeric value (excluded, not set to zero) and the omitted record is counted in QC. The point CSV is expected to contain `short_poll_name`, `snapid`, `Easting`, `Northing` and the projected `EmsToUse_YYYY` columns.
 
 You can make a private copy of `config.R` as `config.local.R` and use `export CMAQ_PROJ_CONFIG="$PWD/config.local.R"` to change paths or options without committing private details. `CMAQ_PROJ_OUTPUT_ROOT` optionally redirects all app-specific prepared-data directories (for tests or staging only; apps normally read their own local processed_data).
 
@@ -225,11 +226,11 @@ Concentration units are inherited from the original compliance map configuration
 
 ### EMEP
 
-`map_totals.csv`, `country_sector_totals.csv`, `country_pollutant_totals.csv`, `summary_table.csv` and `country_points.csv` contain aggregated annual emissions. Each country's location is the centre of its unique grid coordinates across available years. These maps show country totals, not grid cells. ALL_SECTORS is calculated from individual sectors where present and uses a provided aggregate only when no constituents exist. Annual emissions are tonnes, as in compliance. If an explicit aggregate sector appears, it is not counted a second time. The real 2025 compliance EMEP file is required as the fixed reference. The EMEP app displays 2025 alongside 2030, 2035 and 2040, and optionally maps absolute and percentage changes against 2025. The independent emissions table always includes the reference column, with optional change columns. A missing reference record is not replaced by the first available projection, and a zero or negative reference has no percentage change. For combined-country rows, changes are reported only if the country code coverage matches the reference. Country, pollutant and sector code coverage differences are recorded in quality.csv; no aliases are guessed. NAEI point emissions normally use 2025, and NAEI area comparison starts at 2030.
+`map_totals.csv`, `country_sector_totals.csv`, `country_pollutant_totals.csv`, `summary_table.csv` and `country_points.csv` contain aggregated annual emissions. Each country's location is the centre of its unique grid coordinates across available years. These maps show country totals, not grid cells. ALL_SECTORS is calculated from individual sectors where present and uses a provided aggregate only when no constituents exist. Annual emissions are tonnes, as in compliance. If an explicit aggregate sector appears, it is not counted a second time. The real 2025 compliance EMEP file is required as the fixed reference. The EMEP app displays 2025 alongside 2030, 2035 and 2040, and optionally maps absolute and percentage changes against 2025. The independent emissions table always includes the reference column, with optional change columns. A missing reference record is not replaced by the first available projection, and a zero or negative reference has no percentage change. For combined-country rows, changes are reported only if the country code coverage matches the reference. Country, pollutant and sector code coverage differences are recorded in quality.csv; no aliases are guessed. Both NAEI area and point emissions now use the actual 2025 reference.
 
 ### NAEI
 
-`index.csv`, `index.json`, original TIFFs, WGS84 display previews and layer metadata follow the existing preparation approach. The preview averages neighbouring cells (when needed), then reprojects with nearest neighbour for display only; exact statistics and coordinate queries use native TIFFs. Native totals sum supplied annual per-cell values without another scaling or density-to-mass conversion. Check the actual raster metadata and units before interpretation. The sector-specific area totals are in `summary_totals.csv`; `all_main_totals.csv` computes total a01–a11 only when all 11 layers are available. Never sum main sectors alongside overlapping subsectors. Country totals use cell-centre assignment to country polygons. Cells outside polygons are not assigned. `scaling_factors.csv` is a descriptive ratio of area totals to 2030, not a second projection factor.
+`index.csv`, `index.json`, original TIFFs, WGS84 display previews and layer metadata follow the existing preparation approach. The preview averages neighbouring cells (when needed), then reprojects with nearest neighbour for display only; exact statistics and coordinate queries use native TIFFs. Native totals sum supplied annual per-cell values without another scaling or density-to-mass conversion. Check the actual raster metadata and units before interpretation. The sector-specific area totals are in `summary_totals.csv`; `all_main_totals.csv` computes total a01–a11 only when all 11 layers are available. Never sum main sectors alongside overlapping subsectors. Country totals use cell-centre assignment to country polygons. Cells outside polygons are not assigned. `scaling_factors.csv` is a descriptive ratio of area totals to the actual 2025 reference, not a second projection factor. It also reports absolute and percentage change. The 2025 area maps use the actual reference TIFFs; point emissions use the existing EmsToUse_2025 column. Both map tabs and independent emissions tables compare all available years against 2025. Cell-level changes require matching native grids. Annual totals use the original annual rasters. No extra area-difference GeoTIFF copies are generated.
 
 `point_sources.csv` contains locations grouped by species, year, SNAP and location. `point_totals.csv` retains total emissions (including rows without usable coordinates), mapped and unmapped emissions, and record counts. The annual `EmsToUse_YYYY` columns are already projected; do not multiply by the separate factors again. Coordinates are transformed from British National Grid (EPSG:27700). `point_factors.csv` retains the source/activity identifiers, factor status, species and factor for each year. Factor rows are for inspection, not mapped emissions.
 
@@ -292,4 +293,28 @@ cat shinyapp_emep_emissions_projection/processed_data/quality.csv
 bash deploy.sh emep
 ```
 
-If using a private `CMAQ_PROJ_CONFIG` override, add the new `emep_baseline_input` field pointing to the real 2025 file. The other two prepared data apps and portal are unchanged. Use the annual-emissions map mode for the reference and projection years side by side, or select absolute/percentage change modes to compare future years against 2025. A country with no matching baseline code is unavailable in a difference map. No missing emissions are set to zero. The independent emissions table and country popups report the same fixed reference.
+If using a private `CMAQ_PROJ_CONFIG` override, add the new `emep_baseline_input` field pointing to the real 2025 file. The other prepared data apps and portal need not be redeployed for an EMEP-only update. Use the annual-emissions map mode for the reference and projection years side by side, or select absolute/percentage change modes to compare future years against 2025. A country with no matching baseline code is unavailable in a difference map. No missing emissions are set to zero. The independent emissions table and country popups report the same fixed reference.
+
+### EMEP blank-field correction and 2025 NAEI area reference
+
+Some compliance reference rows end after latitude with a blank emission field. Following the original compliance workflow, the reader accepts five-field rows, treats the final emission as missing, and excludes that record from sums. It still validates the pollutant, sector, country, latitude and longitude; unexpected nonnumeric nonblank emissions are errors. Real numerical zeroes are retained. This avoids dropping the entire 2025 dataset because of blank records. The `metadata.csv`, `blank_emission_records.csv`, and `quality.csv` files report the read/used records and omitted counts; the EMEP Data availability tab exposes those summaries and a download. Known-record totals may be incomplete, and the app displays a warning. `emep_blank_as_zero=FALSE` is the default and should remain false for this project.
+
+The actual 2025 NAEI area reference is in `emission/naei_area/s01.area_defra/s02.project/out_2025/`, using `sector_species_2025.tif` names. It is required, with no second projection or conversion. The area and point maps now show 2025 and all scenario years. Their location comparisons, whole-grid and point totals, independent wide emissions tables, and descriptive area ratios use 2025 as the fixed reference. A missing baseline value remains unavailable; a non-positive baseline suppresses percentage change. Cell-level difference values are available only when the projected and reference native grids match. Maps themselves show the original annual emissions, without additional difference rasters. If the reference directory is absent or contains no readable 2025 layers, preparation stops before replacing the old prepared data.
+
+**HX1 update:** Back up local tracked edits before pulling if needed. After inspecting `git status --short`, use `git stash push -m "Before emissions baseline update"` only when there are local tracked changes that should be saved. Do not indiscriminately pop the stash over the new code. Reapply necessary local settings selectively; the repository's new config fields are required.
+
+```bash
+git pull --ff-only
+conda activate Rnew
+bash prepare.sh emep
+cat shinyapp_emep_emissions_projection/processed_data/metadata.csv
+cat shinyapp_emep_emissions_projection/processed_data/quality.csv
+bash prepare.sh naei
+cat shinyapp_naei_emission_maps_projection/processed_data/years.csv
+cat shinyapp_naei_emission_maps_projection/processed_data/quality.csv
+bash deploy.sh emep
+unset CMAQ_NAEI_DEPLOY_PREVIEWS_ONLY
+bash deploy.sh naei
+```
+
+For a private config override, also add the new `naei_baseline_area` path and keep `emep_blank_as_zero=FALSE`. These commands regenerate only the two emissions datasets. Exact NAEI area location queries require the full deployment and enough hosting capacity, especially now that it includes 2025 native rasters.

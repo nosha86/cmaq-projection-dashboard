@@ -8,6 +8,17 @@ baseline <- if("role"%in%names(year_info)&&any(year_info$role=="baseline",na.rm=
   as.integer(year_info$year[which(year_info$role=="baseline")[1]]) else 2025L
 future_years<-setdiff(years,baseline)
 quality <- read_data("quality.csv")
+metadata <- read_data("metadata.csv")
+blank_records <- read_data("blank_emission_records.csv")
+blank_notice <- function(){
+  if(!nrow(metadata)||!"blank_emission_records"%in%names(metadata))return(NULL)
+  n<-sum(metadata$blank_emission_records,na.rm=TRUE)
+  if(!n)return(NULL)
+  zero<-all(metadata$blank_as_zero[metadata$blank_emission_records>0]%in%TRUE)
+  div(class="alert alert-warning",paste(format(n,big.mark=","),
+    if(zero)"blank emissions fields treated as zero using the explicit configuration." else
+      "blank emissions fields excluded, as in the compliance preparation. Totals and differences use known records only; see Data availability for affected years, species, sectors and countries."))
+}
 if(!nrow(d)||!baseline%in%d$year)stop("Run bash prepare.sh emep to prepare the required 2025 reference and projections.")
 map_modes<-c("Annual emissions"="absolute",setNames("difference",paste("Change vs",baseline,"(tonne/year)")),
   setNames("percent",paste("Change vs",baseline,"(%)")))
@@ -24,7 +35,7 @@ ui<-navbarPage("EMEP | Projection emissions",header=app_theme,
     checkboxGroupInput("years","Show years",years,selected=years),
     provider_control(),selectInput("scale","Shared colour scale",c("Robust"="robust","Full range"="full")),
     helpText(paste("Country markers represent country totals, not a gridded cell value. Click a marker for annual emissions and change against",baseline,"in every year. Blue = decrease, red = increase."))),
-    mainPanel(width=9,div(class="location-panel",h4(paste("Country comparison against",baseline)),
+    mainPanel(width=9,blank_notice(),div(class="location-panel",h4(paste("Country comparison against",baseline)),
       uiOutput("country_label"),DTOutput("year_table"),plotOutput("trend",height="250px")),uiOutput("map_grid")))),
   tabPanel("Emissions table",sidebarLayout(sidebarPanel(width=3,
     selectInput("table_species","Pollutant",all_choices(species_choices,all_label="All pollutants"),selected="__ALL__"),
@@ -34,12 +45,15 @@ ui<-navbarPage("EMEP | Projection emissions",header=app_theme,
     checkboxGroupInput("table_years","Projection years",future_years,selected=future_years),
     checkboxInput("table_changes",paste("Show absolute and percentage changes vs",baseline),TRUE),
     helpText(paste("The",baseline,"reference column is always included. Independent of the map controls. Combined sector totals and individual sectors are separate rows, not added together."))),
-    mainPanel(width=9,h4("Annual emissions by pollutant, sector and country"),
+    mainPanel(width=9,blank_notice(),h4("Annual emissions by pollutant, sector and country"),
       helpText(paste("Blank changes mean no comparable",baseline,"record, no projected record, or different country coverage for combined totals. Percentage change also requires a positive reference.")),
       downloadButton("summary_dl","Download comparison CSV"),DTOutput("summary"),
       h4("Sector comparison"),helpText("Choose one pollutant for the chart; all selected rows remain in the table."),
       plotOutput("sector_plot",height="450px")))),
-  tabPanel("Data availability",DTOutput("quality")))
+  tabPanel("Data availability",h4("Input record counts"),DTOutput("metadata"),
+    h4("Blank emission records by year, species, sector and country"),DTOutput("blank_records"),
+    downloadButton("blank_dl","Download blank-record counts"),
+    h4("Preparation messages"),DTOutput("quality")))
 server<-function(input,output,session){
   selected_country<-reactiveVal(NULL)
   observeEvent(input$pollutant,{
@@ -139,6 +153,9 @@ server<-function(input,output,session){
     barplot(m,beside=TRUE,las=2,col=grDevices::hcl.colors(nrow(m),"Dark 3"),
       legend.text=rownames(m),args.legend=list(x="topright",cex=.85),ylab="tonne/year",main="Emissions by GNFR sector and year")
   })
+  output$metadata<-renderDT(render_dt(metadata))
+  output$blank_records<-renderDT(render_dt(blank_records))
+  output$blank_dl<-export_csv("emep_blank_emission_records.csv",function()blank_records)
   output$quality<-renderDT(render_dt(quality))
 }
 shinyApp(ui,server)

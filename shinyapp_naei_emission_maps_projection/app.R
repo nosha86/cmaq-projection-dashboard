@@ -1,4 +1,5 @@
 source("app_helpers.R",local=TRUE)
+source("naei_reference.R",local=TRUE)
 idx<-read_data("index.csv")
 points<-read_data("point_sources.csv")
 ptot<-read_data("point_totals.csv")
@@ -8,10 +9,14 @@ all_main<-read_data("all_main_totals.csv")
 ratios<-read_data("scaling_factors.csv")
 factors<-read_data("point_factors.csv")
 quality<-read_data("quality.csv")
-years<-read_data("years.csv")$year
+year_info<-read_data("years.csv")
+years<-sort(unique(as.integer(year_info$year)))
+baseline<-if("role"%in%names(year_info)&&any(year_info$role=="baseline",na.rm=TRUE))
+  as.integer(year_info$year[which(year_info$role=="baseline")[1]]) else 2025L
 if(!nrow(idx)&&!nrow(ptot)&&!nrow(factors))stop("Run prepare.sh naei and restart this app.")
-area_years<-setdiff(years,min(years))
-point_years<-years
+if(!baseline%in%idx$year)stop("Run bash prepare.sh naei to prepare the actual 2025 area reference rasters.")
+area_years<-if("area_year"%in%names(year_info))sort(year_info$year[year_info$area_year%in%TRUE]) else years
+point_years<-if("point_year"%in%names(year_info))sort(year_info$year[year_info$point_year%in%TRUE]) else years
 pollutants<-unique(rbind(idx[,c("pollutant_tag","pollutant"),drop=FALSE],
   data.frame(pollutant_tag=unique(ptot$pollutant_tag),pollutant=toupper(unique(ptot$pollutant_tag)))))
 pollutants<-pollutants[!duplicated(pollutants$pollutant_tag),,drop=FALSE]
@@ -63,25 +68,26 @@ ui<-navbarPage("NAEI | Projection emissions",header=app_theme,
       helpText("Area grids show annual mass per native cell. Lower-resolution display copies average neighbouring cells; totals and queries always use original rasters."),
       helpText("Select a main sector or a subsector. They overlap, so are never added together.")),
     mainPanel(width=9,uiOutput("area_selection"),uiOutput("native_status"),
-      div(class="location-panel",query_controls(title="Click any year map or enter coordinates. Compare original annual mass per native cell across every projection year."),
+      div(class="location-panel",query_controls(title="Click any year map or enter coordinates. Compare original annual mass per native cell against the 2025 reference for every year."),
         uiOutput("area_location_label"),DTOutput("area_at_point")),
-      uiOutput("area_grid"),h4("Whole-grid annual area totals"),plotOutput("area_trend",height="320px"),DTOutput("area_table")))),
+      uiOutput("area_grid"),h4(paste("Whole-grid annual area totals against",baseline)),plotOutput("area_trend",height="320px"),DTOutput("area_table")))),
   tabPanel("Point maps",sidebarLayout(
     sidebarPanel(width=3,selectInput("ppollutant","Pollutant",named_choices(unique(ptot$pollutant_tag),toupper(unique(ptot$pollutant_tag)))),
       selectInput("psector","SNAP sector",character()),checkboxGroupInput("pyears","Years",point_years,selected=point_years),
       provider_control("pprovider"),selectInput("pscale","Shared colour range",c("Robust"="robust","Full range"="full")),
       helpText("Point source emissions are the annual EmsToUse_YYYY values, not projection factors. Markers combine records at one coordinate for the selected sector and pollutant."),
       helpText("Unmapped emissions remain in the totals below.")),
-    mainPanel(width=9,div(class="location-panel",h4("Point-source location comparison"),
+    mainPanel(width=9,div(class="location-panel",h4(paste("Point-source location comparison against",baseline)),
       helpText("Click a source marker on any year map to compare emissions at exactly the same coordinates in every year."),uiOutput("point_location_label"),DTOutput("point_at_location")),
-      uiOutput("point_grid"),h4("All-location annual point totals"),plotOutput("point_trend",height="320px"),DTOutput("point_table")))),
+      uiOutput("point_grid"),h4(paste("All-location annual point totals against",baseline)),plotOutput("point_trend",height="320px"),DTOutput("point_table")))),
   tabPanel("Native area grid",helpText("Uses the Area maps selection and original raster, without geographical reprojection."),plotOutput("native_area",height="850px")),
   tabPanel("Emissions table",sidebarLayout(sidebarPanel(width=3,
     selectInput("table_species","Species",table_species_choices,selected="__ALL__"),
     selectInput("table_sector","Sector or subsector",table_sector_choices,selected="__ALL__"),
-    checkboxGroupInput("table_years","Years",years,selected=years),
+    checkboxGroupInput("table_years","Projection years",setdiff(years,baseline),selected=setdiff(years,baseline)),
+    checkboxInput("table_changes",paste("Show changes vs",baseline),TRUE),
     selectInput("table_country","Area country",all_choices(sort(unique(country$country)),all_label="All countries"),selected="__ALL__"),
-    helpText("These filters are independent of the maps. Main SNAP sectors, their subsectors and aggregate rows overlap and are never added together.")),
+    helpText(paste("The",baseline,"reference column is always included. Filters are independent of the maps. Main SNAP sectors, subsectors and aggregate rows overlap and are never added together."))),
     mainPanel(width=9,
       h4("Area emissions by sector and year"),helpText("Blank values are unavailable, including empty or unreadable input rasters logged during preparation. They are not zero."),downloadButton("area_dl","Download area comparison"),DTOutput("summary_area"),
       h4("Combined main SNAP totals"),helpText("Total across a01–a11, shown only when all 11 main-sector layers exist for a pollutant and year."),
@@ -90,7 +96,7 @@ ui<-navbarPage("NAEI | Projection emissions",header=app_theme,
       downloadButton("country_dl","Download country comparison"),DTOutput("country_table"),
       h4("Point-source emissions by sector and year"),downloadButton("point_dl","Download point comparison"),DTOutput("summary_point"),
       h4("Point-source coverage and record counts"),DTOutput("point_coverage")))),
-  tabPanel("Projection factors",h4("Area: descriptive ratio to 2030"),helpText("These are calculated from projected area totals. They are not additional scaling factors."),
+  tabPanel("Projection factors",h4(paste("Area: descriptive ratio to",baseline)),helpText("Calculated from the actual annual area totals. These are not additional scaling factors."),
     fluidRow(column(4,selectInput("ratio_species","Area species",table_species_choices,selected="__ALL__")),
       column(4,selectInput("ratio_sector","Area sector",all_choices(area_sectors$aq_group,area_sectors$sector_description,"All area sector rows"),selected="__ALL__"))),
     DTOutput("ratios"),downloadButton("ratio_dl","Download area ratios"),
@@ -125,8 +131,17 @@ server<-function(input,output,session){
   })
   area_loc<-reactiveVal(NULL)
   point_loc<-reactiveVal(NULL)
-  area_query<-reactive({q<-area_loc();req(q);location_table(area_data(),area_years,q$lng,q$lat)})
-  point_query<-reactive({q<-point_loc();req(q);point_location_table(points_data(),point_tot(),point_years,q$lng,q$lat)})
+  area_query<-reactive({
+    q<-area_loc();req(q);z<-area_data()
+    tab<-location_table(z,area_years,q$lng,q$lat)
+    compatible<-if("grid_match_reference"%in%names(z))
+      as.logical(z$grid_match_reference[match(tab$year,z$year)]) else rep(NA,nrow(tab))
+    naei_reference_values(tab,baseline,compatible,popup=TRUE)
+  })
+  point_query<-reactive({
+    q<-point_loc();req(q)
+    naei_reference_values(point_location_table(points_data(),point_tot(),point_years,q$lng,q$lat),baseline,popup=TRUE)
+  })
   output$area_location_label<-renderUI({q<-area_loc();if(is.null(q))return(helpText("No location selected."));tags$strong(coordinate_label(q))})
   output$point_location_label<-renderUI({q<-point_loc();if(is.null(q))return(helpText("No point source selected."));tags$strong(coordinate_label(q))})
   output$area_at_point<-renderDT({req(area_loc());render_dt(area_query())})
@@ -193,8 +208,8 @@ server<-function(input,output,session){
   })
   observeEvent(input$aprovider,replace_basemap(session,map_ids("area",ay()),input$aprovider),ignoreInit=TRUE)
   observeEvent(input$pprovider,replace_basemap(session,map_ids("point",py()),input$pprovider),ignoreInit=TRUE)
-  area_tot<-reactive(year_total_table(area_data(),area_years,"total",field(area_data(),"unit")))
-  pyears_tot<-reactive(year_total_table(point_tot(),point_years,"point_source_emission",field(point_tot(),"unit")))
+  area_tot<-reactive(naei_reference_values(year_total_table(area_data(),area_years,"total",field(area_data(),"unit")),baseline))
+  pyears_tot<-reactive(naei_reference_values(year_total_table(point_tot(),point_years,"point_source_emission",field(point_tot(),"unit")),baseline))
   output$area_trend<-renderPlot(year_bar(area_tot(),"Annual area emissions by year",field(area_data(),"unit")))
   output$point_trend<-renderPlot(year_bar(pyears_tot(),"Annual point emissions by year",field(point_tot(),"unit")))
   output$area_table<-renderDT(render_dt(area_tot()))
@@ -211,22 +226,22 @@ server<-function(input,output,session){
     }
   })
   # Tables use only their own independent species, sector, country and year selectors.
-  ty<-reactive(sort(as.integer(input$table_years)))
+  ty<-reactive(sort(unique(c(baseline,as.integer(input$table_years)))))
   area_summary<-reactive({
     z<-area_table_inventory[all_or_one(area_table_inventory$pollutant_tag,input$table_species)&all_or_one(area_table_inventory$aq_group,input$table_sector)&
        area_table_inventory$year%in%ty(),,drop=FALSE]
-    wide_year_table(z,c("pollutant","aq_group","sector_description","group_type","unit"),ty(),"area_emission")
+    naei_reference_wide(z,c("pollutant","aq_group","sector_description","group_type","unit"),ty(),"area_emission",baseline,isTRUE(input$table_changes))
   })
   country_summary<-reactive({
     z<-country[all_or_one(country$pollutant_tag,input$table_species)&all_or_one(country$aq_group,input$table_sector)&
        all_or_one(country$country,input$table_country)&country$year%in%ty(),,drop=FALSE]
     z$pollutant<-toupper(z$pollutant_tag)
-    wide_year_table(z,c("pollutant","aq_group","sector_description","country","unit"),ty(),"emission")
+    naei_reference_wide(z,c("pollutant","aq_group","sector_description","country","unit"),ty(),"emission",baseline,isTRUE(input$table_changes))
   })
   main_summary<-reactive({
     z<-all_main[all_or_one(all_main$pollutant_tag,input$table_species)&all_main$year%in%ty(),,drop=FALSE]
     if(!is.null(input$table_sector)&&!input$table_sector%in%c("__ALL__","__ALL_MAIN_TOTAL__"))z<-z[0,,drop=FALSE]
-    wide_year_table(z,c("pollutant","unit"),ty(),"area_emission")
+    naei_reference_wide(z,c("pollutant","unit"),ty(),"area_emission",baseline,isTRUE(input$table_changes))
   })
   point_summary_long<-reactive({
     z<-ptot[all_or_one(ptot$pollutant_tag,input$table_species)&all_or_one(ptot$aq_group,input$table_sector)&
@@ -234,7 +249,7 @@ server<-function(input,output,session){
     z$pollutant<-toupper(z$pollutant_tag);z$sector_description<-sector_name(z$aq_group)
     z
   })
-  point_summary<-reactive(wide_year_table(point_summary_long(),c("pollutant","aq_group","sector_description","unit"),ty(),"point_source_emission"))
+  point_summary<-reactive(naei_reference_wide(point_summary_long(),c("pollutant","aq_group","sector_description","unit"),ty(),"point_source_emission",baseline,isTRUE(input$table_changes)))
   ratio_summary<-reactive(ratios[all_or_one(ratios$pollutant_tag,input$ratio_species)&all_or_one(ratios$aq_group,input$ratio_sector),,drop=FALSE])
   factor_summary<-reactive({z<-factors[factors$Species%in%input$fsp,,drop=FALSE];if(!is.null(input$fsnap)&&input$fsnap!="ALL")z<-z[as.character(z$SNAPSector)==input$fsnap,,drop=FALSE];z})
   output$all_main<-renderDT(render_dt(main_summary()));output$main_dl<-export_csv("naei_combined_main_snap_comparison.csv",main_summary)
@@ -247,7 +262,7 @@ server<-function(input,output,session){
   })
   output$ratios<-renderDT(render_dt(ratio_summary()));output$ratio_dl<-export_csv("naei_area_year_ratios.csv",ratio_summary)
   output$factors<-renderDT(render_dt(factor_summary()));output$factor_dl<-export_csv("naei_point_projection_factors.csv",factor_summary)
-  output$availability<-renderDT(render_dt(idx[,intersect(c("year","pollutant","sector","group_type","unit","source_file","n_valid"),names(idx))]))
+  output$availability<-renderDT(render_dt(idx[,intersect(c("year","pollutant","sector","group_type","unit","source_file","n_valid","grid_match_reference"),names(idx))]))
   output$quality<-renderDT(render_dt(quality))
 }
 shinyApp(ui,server)
