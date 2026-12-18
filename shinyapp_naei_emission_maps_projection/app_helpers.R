@@ -41,7 +41,11 @@ common_scale <- function(d,mode="robust",manual_lo=0,manual_hi=100,diverging=FAL
   } else if(mode=="full") {lo<-full[1];hi<-full[2]} else {
     lo<-min(0,full[1]);hi<-max(0,robust)
   }
-  if(diverging) {mx<-max(abs(c(lo,hi)),na.rm=TRUE);if(!is.finite(mx)||mx==0)mx<-1;lo<--mx;hi<-mx}
+  if(diverging) {
+    mx<-if(mode=="robust")robust else max(abs(c(lo,hi)),na.rm=TRUE)
+    if(!is.finite(mx)||mx==0)mx<-1
+    lo<--mx;hi<-mx
+  }
   if(!is.finite(lo)||!is.finite(hi)||lo>=hi) {lo<-0;hi<-max(1,abs(lo))}
   b<-seq(lo,hi,length.out=nbins+1L)
   pn <- if(diverging) "RdBu" else if(palette %in% rownames(brewer.pal.info)) palette else "YlOrRd"
@@ -101,9 +105,17 @@ native_value <- function(d,lon,lat) {
   },error=function(e)NA_real_)
 }
 year_total_table <- function(d,ys,field_name,unit) {
-  data.frame(year=ys,value=vapply(ys,function(y) {
+  values<-vapply(ys,function(y) {
     z<-row_year(d,y);if(nrow(z)) sum(z[[field_name]]) else NA_real_
-  },numeric(1)),unit=rep(unit,length(ys)))
+  },numeric(1))
+  available<-which(is.finite(values))
+  ref<-if(length(available))available[1] else NA_integer_
+  ref_year<-if(is.na(ref))NA_integer_ else ys[ref]
+  ref_value<-if(is.na(ref))NA_real_ else values[ref]
+  delta<-values-ref_value
+  pct<-if(is.finite(ref_value)&&ref_value>0)100*delta/ref_value else rep(NA_real_,length(ys))
+  data.frame(year=ys,value=values,unit=rep(unit,length(ys)),reference_year=rep(ref_year,length(ys)),
+             change_from_reference=delta,percent_change_from_reference=pct)
 }
 year_bar <- function(d,main,ylab) {
   validate(need(nrow(d)>0&&any(is.finite(d$value)),"No data available for this selection."))

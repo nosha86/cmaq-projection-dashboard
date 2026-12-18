@@ -36,7 +36,7 @@ server <- function(input,output,session) {
     d<-base_sel(); p<-unique(d[,c("pollutant_tag","pollutant")])
     choices<-p$pollutant_tag
     updateSelectInput(session,"pollutant",choices=named_choices(choices,p$pollutant),
-      selected=choose(choices,isolate(input$pollutant)))
+      selected=choose(choices,if(is.null(isolate(input$pollutant))||!nzchar(isolate(input$pollutant))) "no2" else isolate(input$pollutant)))
   })
   observeEvent(input$kind,{
     avail<-if(input$kind=="TOTAL")ys else future

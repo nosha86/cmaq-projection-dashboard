@@ -224,7 +224,7 @@ Concentration units are inherited from the original compliance map configuration
 
 ### EMEP
 
-`map_totals.csv`, `country_sector_totals.csv`, `country_pollutant_totals.csv`, `summary_table.csv` and `country_points.csv` contain aggregated annual emissions. Each country's location is the centre of its unique grid coordinates across available years. These maps show country totals, not grid cells. ALL_SECTORS is calculated from individual sectors where present and uses a provided aggregate only when no constituents exist. Annual emissions are tonnes, as in compliance. If an explicit aggregate sector appears, it is not counted a second time. No 2025 EMEP is assumed because only 2030–2040 inputs were supplied.
+`map_totals.csv`, `country_sector_totals.csv`, `country_pollutant_totals.csv`, `summary_table.csv` and `country_points.csv` contain aggregated annual emissions. Each country's location is the centre of its unique grid coordinates across available years. These maps show country totals, not grid cells. ALL_SECTORS is calculated from individual sectors where present and uses a provided aggregate only when no constituents exist. Annual emissions are tonnes, as in compliance. If an explicit aggregate sector appears, it is not counted a second time. No 2025 EMEP is assumed because only 2030–2040 inputs were supplied. Year-comparison tables report absolute and percentage change against the first available year of the selected series; the reference year is displayed explicitly. Point emissions normally use 2025, area and EMEP normally use 2030. A missing year remains missing and a zero reference has no percentage change.
 
 ### NAEI
 
