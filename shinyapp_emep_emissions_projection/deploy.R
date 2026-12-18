@@ -10,8 +10,8 @@ if(!nzchar(account)) {
 app_name <- "emep_emissions_projection"
 files <- "app.R"
 if(!dir.exists("processed_data"))stop("No prepared data. Run preparation on HX1 first.")
-files <- c(files,"app_helpers.R",list.files("processed_data",recursive=TRUE,full.names=TRUE))
-if(length(files)<=2L) stop("processed_data is empty.")
+files <- c(files,"app_helpers.R","emep_reference.R",list.files("processed_data",recursive=TRUE,full.names=TRUE))
+if(length(files)<=3L) stop("processed_data is empty.")
 bytes <- sum(file.info(files)$size,na.rm=TRUE)
 cat(sprintf("Deploying %s to %s: %.2f MiB of input files\n",app_name,account,bytes/1024^2))
 # Explicit file list excludes deployment credentials, config, raw inputs and Git history.

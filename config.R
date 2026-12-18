@@ -11,6 +11,7 @@ projection_config <- list(
   baseline_total = p("cmaq","postproc","s04.raster","s02.raster","out_2025"),
   projection_total = p("cmaq_proj_2030","postproc","s03.raster","s02.raster","out_{year}"),
   projection_isam = p("cmaq_proj_2030","postproc","s04.raster_isam","s02.raster","out_{year}"),
+  emep_baseline_input = p("emission","emep","{year}","s03.rearrange","emission_{year}_dashboard.txt"),
   emep_input = p("emission","emep","projection","s02.rearrange","emission_{year}.txt"),
   emep_columns = c("pollutant","sector","country","lon","lat","emission_tonne"),
   emep_total_codes = c("ALL_SECTORS","ALL","TOTAL"),

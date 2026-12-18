@@ -45,16 +45,16 @@ local({
   idx<-fread(file.path(dir,"index.csv"))
   stopifnot(any(idx$year==2040&idx$type=="DIFF_ABS"),any(idx$year==2030&idx$type=="SA"))
 
-  # EMEP: confirm longitude before latitude, totals without double-counted aggregate.
-  for(y in cfg$years) {
-    p<-replace_year(cfg$emep_input,y);dir.create(dirname(p),recursive=TRUE,showWarnings=FALSE)
+  # Optional isolated smoke test: reference and future files use the same columns.
+  for(y in c(cfg$baseline_year,cfg$years)) {
+    p<-replace_year(if(y==cfg$baseline_year)cfg$emep_baseline_input else cfg$emep_input,y);dir.create(dirname(p),recursive=TRUE,showWarnings=FALSE)
     writeLines(c("CO PublicPower AM 44.55 40.05 2.0", "CO RoadTransport AM 44.65 40.15 3.0",
                  "CO ALL_SECTORS AM 44.55 40.05 5.0","CO RoadTransport GB -0.05 51.55 4.0"),p)
   }
   run("emep_emissions")
   dir<-getdir("emep_emissions")
   z<-fread(file.path(dir,"map_totals.csv"));p<-fread(file.path(dir,"country_points.csv"))
-  stopifnot(all(z[sector=="ALL_SECTORS"&country=="AM",emission_tonne]==5),
+  stopifnot(all(c(cfg$baseline_year,cfg$years)%in%z$year),all(z[sector=="ALL_SECTORS"&country=="AM",emission_tonne]==5),
             abs(p[country=="AM",lon]-44.6)<1e-9,abs(p[country=="AM",lat]-40.1)<1e-9)
   # NAEI: actual point emissions include 2025, annual values, missing coordinates and factors.
   for(y in cfg$years) {
