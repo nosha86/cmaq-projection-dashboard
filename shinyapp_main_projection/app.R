@@ -1,5 +1,5 @@
 library(shiny)
-base<-Sys.getenv("CMAQ_PROJECTION_APP_BASE","../")
+base<-Sys.getenv("CMAQ_PROJECTION_APP_BASE","https://erg-modelling.shinyapps.io/")
 base<-paste0(sub("/$","",base),"/")
 link<-function(name,title,desc) {
   column(4,div(class="projection-card",h3(title),p(desc),

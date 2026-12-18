@@ -239,3 +239,38 @@ NAEI units follow compliance: tonnes for NOx, VOC, PM10, PM2.5, CO, SO2 and NH3;
 After adding 2040, normally only re-run preparation and deploy the changed app. Do not commit large generated `processed_data/` or raw GeoTIFFs. Git tracks source code only; deployment carries the prepared data separately.
 
 When modifying shared helpers, copy `shared/app_helpers.R` to the three data app folders so each remains deployable standalone. Test the actual data on HX1; this repository includes synthetic preparation checks but cannot establish that the cluster's data paths, raster CRS, exact emissions naming, data sizes or hosting settings are correct without running there.
+
+## Dashboard interface update
+
+The portal now uses absolute URLs under the deployment account's domain. For this deployment the default is `https://erg-modelling.shinyapps.io/`, with each data app at its own top-level path. No app is nested under the portal. To configure another hosting account, set `CMAQ_PROJECTION_APP_BASE` in the main application's runtime environment (or change the default in its app.R).
+
+All Leaflet maps start with OpenStreetMap street tiles and offer Esri street, satellite, topographic and grey backgrounds. Carto is not used, avoiding the Carto API-key screen. Google Maps itself is not included because its official map tiles require an API key and session authentication. Switching background tiles preserves the map view and scientific raster layer.
+
+Click any CMAQ or NAEI area map, or use its longitude/latitude query controls. A popup on the clicked map and a comparison table give the original native-grid value at the same coordinates for every applicable year, including years whose maps are not displayed. The same location is marked on the other visible maps. Missing files, cells outside the grid and NoData are reported as unavailable, not zero. The NAEI area app must be deployed with the original TIFFs for exact cell queries; preview-only deployments explicitly report that the native raster is unavailable.
+
+On the NAEI point-source maps, click a marker to compare annual point-source emissions at that exact source coordinate for all years. Clicking a location without a source record reports this explicitly. EMEP markers continue to represent country totals, consistent with the compliance workflow; click a country marker to show its annual totals in the popup and the country comparison table.
+
+Both emissions apps have an independent **Emissions table** tab. Select one species/sector or all, with years displayed as columns and downloadable CSVs. In NAEI the area table includes unavailable rows for attempted but failed area rasters recorded in quality.csv; those values remain blank and are not converted to zero. Area, country, all-main-sector and point-source tables are separate; overlapping main SNAP, subsector and aggregate rows must not be added together. The EMEP table supports individual country rows or an explicit combined-country view. CMAQ **Statistics** has its own domain, map type, pollutant, ISAM sector, year and chart-statistic controls, independent of the map tab. Statistics for different species or units are not averaged together.
+
+### Update an existing HX1 checkout
+
+From the existing dashboard repository (do not clone again):
+
+```bash
+git pull --ff-only
+conda activate Rnew
+Rscript check_packages.R
+export SHINYAPPS_ACCOUNT=erg-modelling
+bash deploy.sh all
+```
+
+The interface changes use the existing prepared datasets; re-preparation is not required. For exact NAEI area-cell queries, do not use the preview-only deployment option:
+
+```bash
+unset CMAQ_NAEI_DEPLOY_PREVIEWS_ONLY
+bash deploy.sh naei
+```
+
+Check that the full NAEI bundle fits the hosting plan. If it does not, keeping a preview-only deployment means that exact cell-level area queries are unavailable on that hosted app; the full local HX1 app can still perform them.
+
+After deployment, refresh the portal and all data apps. Verify a street/satellite basemap toggle, a clicked location on more than one year, independent emissions-table selectors and independent CMAQ statistics selectors. The update does not modify the current prepared raster values or invent data for missing years.

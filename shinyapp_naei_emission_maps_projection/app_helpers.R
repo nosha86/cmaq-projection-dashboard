@@ -46,7 +46,8 @@ common_scale <- function(d,mode="robust",manual_lo=0,manual_hi=100,diverging=FAL
     if(!is.finite(mx)||mx==0)mx<-1
     lo<--mx;hi<-mx
   }
-  if(!is.finite(lo)||!is.finite(hi)||lo>=hi) {lo<-0;hi<-max(1,abs(lo))}
+  if(!is.finite(lo)||!is.finite(hi)) {lo<-0;hi<-1}
+  if(lo>=hi) {v<-lo;lo<-min(0,v);hi<-max(0,v);if(lo==hi)hi<-lo+1}
   b<-seq(lo,hi,length.out=nbins+1L)
   pn <- if(diverging) "RdBu" else if(palette %in% rownames(brewer.pal.info)) palette else "YlOrRd"
   cols<-colorRampPalette(brewer.pal(min(9,brewer.pal.info[pn,"maxcolors"]),pn))(nbins)
@@ -61,16 +62,26 @@ common_scale <- function(d,mode="robust",manual_lo=0,manual_hi=100,diverging=FAL
   labels[1]<-paste0("≤ ",fmt(b[2]));labels[nbins]<-paste0("≥ ",fmt(b[nbins]))
   list(breaks=b,colors=cols,pal=pal,labels=labels,low=lo,high=hi)
 }
-basemap <- function(provider="CartoDB.Positron") leaflet(options=leafletOptions(preferCanvas=TRUE)) %>% addProviderTiles(provider)
+basemap_choices <- c("Street (OpenStreetMap)"="OpenStreetMap.Mapnik",
+  "Street (Esri)"="Esri.WorldStreetMap","Satellite (Esri)"="Esri.WorldImagery",
+  "Topographic (Esri)"="Esri.WorldTopoMap","Light grey (Esri)"="Esri.WorldGrayCanvas")
+basemap <- function(provider="OpenStreetMap.Mapnik") {
+  if(is.null(provider)||!provider %in% unname(basemap_choices))provider<-"OpenStreetMap.Mapnik"
+  leaflet(options=leafletOptions(preferCanvas=TRUE)) %>% addProviderTiles(provider)
+}
 bounds_for <- function(d,default=c(-12,48,4,61)) {
   if(!nrow(d)||!all(c("xmin","ymin","xmax","ymax")%in%names(d)))return(default)
   out<-c(min(d$xmin,na.rm=TRUE),min(d$ymin,na.rm=TRUE),max(d$xmax,na.rm=TRUE),max(d$ymax,na.rm=TRUE))
   if(any(!is.finite(out)))default else out
 }
 map_base <- function(provider,b) basemap(provider) %>% fitBounds(b[1],b[2],b[3],b[4])
+replace_basemap <- function(session,ids,provider) {
+  if(is.null(provider)||!provider%in%unname(basemap_choices))return(invisible(NULL))
+  for(id in ids)leafletProxy(id,session=session) %>% clearTiles() %>% addProviderTiles(provider)
+}
 map_sync <- function(m,group) {
   # Register in browser and copy pan/zoom to other currently visible maps in this group.
-  htmlwidgets::onRender(m, "function(el,x,data){var m=this;window.projectionMaps=window.projectionMaps||{}; var g=window.projectionMaps[data]||{};window.projectionMaps[data]=g;g[el.id]=m;m.on('moveend',function(){if(g._busy)return;g._busy=true;Object.keys(g).forEach(function(k){if(k==='_busy'||g[k]===m||!document.getElementById(k))return;var n=g[k];try{if(n.getZoom()!==m.getZoom()||n.getCenter().distanceTo(m.getCenter())>1)n.setView(m.getCenter(),m.getZoom(),{animate:false});}catch(e){}});g._busy=false;});}",data=group)
+  htmlwidgets::onRender(m, "function(el,x,data){var m=this;if(m.getContainer){m.getContainer().style.cursor='crosshair';}m.on('click',function(e){if(window.Shiny)Shiny.setInputValue(el.id+'_location_click',{lat:e.latlng.lat,lng:e.latlng.lng,nonce:Date.now()+Math.random()},{priority:'event'});});window.projectionMaps=window.projectionMaps||{}; var g=window.projectionMaps[data]||{};window.projectionMaps[data]=g;g[el.id]=m;m.on('moveend',function(){if(g._busy)return;g._busy=true;Object.keys(g).forEach(function(k){if(k==='_busy'||g[k]===m||!document.getElementById(k))return;var n=g[k];try{if(n.getZoom()!==m.getZoom()||n.getCenter().distanceTo(m.getCenter())>1)n.setView(m.getCenter(),m.getZoom(),{animate:false});}catch(e){}});g._busy=false;});}",data=group)
 }
 map_raster <- function(d,scale,provider,opacity,b,group,legend_title=NULL) {
   m<-map_base(provider,b)
@@ -85,6 +96,7 @@ map_raster <- function(d,scale,provider,opacity,b,group,legend_title=NULL) {
                      title=if(is.null(legend_title))d$unit[1] else legend_title,opacity=1,position="bottomright")
   map_sync(m,group)
 }
+map_ids <- function(prefix,ys) if(length(ys))paste0(prefix,ys) else character()
 year_grid <- function(prefix,ys,available,height=430) {
   if(!length(ys))return(div(class="alert alert-info","Select at least one year."))
   widths<-if(length(ys)==1L)12 else 6
@@ -95,14 +107,99 @@ year_grid <- function(prefix,ys,available,height=430) {
           leafletOutput(paste0(prefix,ys[j]),height=paste0(height,"px"))))))
   }))
 }
-native_value <- function(d,lon,lat) {
-  if(!nrow(d)||!is.finite(lon)||!is.finite(lat)||abs(lon)>180||abs(lat)>90)return(NA_real_)
+# All clicks use the original raster, never the projected/downsampled display image.
+valid_location <- function(lon,lat) length(lon)==1L&&length(lat)==1L&&
+  is.finite(lon)&&is.finite(lat)&&abs(lon)<=180&&abs(lat)<=90
+native_sample <- function(d,lon,lat) {
+  unavailable <- function(status) list(value=NA_real_,status=status)
+  if(!valid_location(lon,lat))return(unavailable("Invalid coordinates"))
+  if(!nrow(d))return(unavailable("Layer unavailable"))
+  if(!file.exists(file.path(data_dir,d$file[1])))return(unavailable("Native raster not included"))
   tryCatch({
     r<-terra::rast(file.path(data_dir,d$file[1]))
     pt<-terra::vect(data.frame(lon=lon,lat=lat),geom=c("lon","lat"),crs="EPSG:4326")
     pt<-terra::project(pt,terra::crs(r))
-    as.numeric(terra::extract(r,pt)[1,2])
-  },error=function(e)NA_real_)
+    cell<-terra::cellFromXY(r,terra::crds(pt))
+    if(!length(cell)||is.na(cell[1]))return(unavailable("Outside grid"))
+    value<-as.numeric(terra::extract(r,pt)[1,2])
+    if(!is.finite(value))return(unavailable("No data at location"))
+    list(value=value,status="Available")
+  },error=function(e)unavailable(paste("Query error:",conditionMessage(e))))
+}
+native_value <- function(d,lon,lat) native_sample(d,lon,lat)$value
+location_table <- function(d,years,lon,lat) {
+  r<-lapply(years,function(y)native_sample(row_year(d,y),lon,lat))
+  data.frame(year=years,value=vapply(r,function(x)x$value,numeric(1)),
+    unit=rep(field(d,"unit"),length(years)),status=vapply(r,function(x)x$status,character(1)))
+}
+coordinate_label <- function(loc) sprintf("Latitude %.5f, longitude %.5f",loc$lat,loc$lng)
+location_popup <- function(title,loc,tab) {
+  as.character(tags$div(style="min-width:230px",
+    tags$strong(title),tags$p(style="margin:5px 0",coordinate_label(loc)),
+    tags$table(style="width:100%;border-collapse:collapse;font-size:12px;",
+      tags$thead(tags$tr(tags$th("Year"),tags$th("Value"),tags$th("Status"))),
+      tags$tbody(lapply(seq_len(nrow(tab)),function(i)
+        tags$tr(tags$td(style="padding:4px",tab$year[i]),
+          tags$td(style="padding:4px;text-align:right;",if(is.finite(tab$value[i]))paste(fmt(tab$value[i]),tab$unit[i]) else "—"),
+          tags$td(style="padding:4px",tab$status[i])))))))
+}
+# Draw a non-interactive marker on every visible map. Only the clicked map opens a popup.
+mark_query <- function(m,loc) {
+  if(is.null(loc)||!valid_location(loc$lng,loc$lat))return(m)
+  m %>% addCircleMarkers(lng=loc$lng,lat=loc$lat,radius=7,color="#111111",
+    weight=2,fill=FALSE,group="query-location",options=pathOptions(interactive=FALSE))
+}
+show_query_popup <- function(session,ids,loc,tab,title) {
+  if(is.null(loc)||!valid_location(loc$lng,loc$lat)||!length(ids))return(invisible(NULL))
+  target<-if(!is.null(loc$id)&&loc$id%in%ids)loc$id else ids[1]
+  popup<-location_popup(title,loc,tab)
+  for(id in ids) {
+    m<-leafletProxy(id,session=session) %>% clearGroup("query-location") %>% clearGroup("query-popup")
+    m<-mark_query(m,loc)
+    if(id==target)m<-m %>% addPopups(lng=loc$lng,lat=loc$lat,popup=popup,group="query-popup",
+      options=popupOptions(autoPan=FALSE,maxWidth=480,closeButton=TRUE))
+  }
+}
+query_controls <- function(prefix="",title="Click a map or enter coordinates") {
+  tagList(h4("Location comparison"),helpText(title),
+    fluidRow(column(4,numericInput(paste0(prefix,"lon"),"Longitude",-0.1276,min=-180,max=180,step=.0001)),
+             column(4,numericInput(paste0(prefix,"lat"),"Latitude",51.5072,min=-90,max=90,step=.0001)),
+             column(4,div(style="padding-top:25px;",actionButton(paste0(prefix,"query"),"Query location",class="btn-primary")))))
+}
+record_query <- function(session,reactive_loc,event,id,prefix="") {
+  if(is.null(event)||!valid_location(event$lng,event$lat))return(invisible(NULL))
+  updateNumericInput(session,paste0(prefix,"lon"),value=event$lng)
+  updateNumericInput(session,paste0(prefix,"lat"),value=event$lat)
+  reactive_loc(list(lng=event$lng,lat=event$lat,id=id,nonce=Sys.time()))
+}
+# Wide annual comparison: one row per species/sector/location/unit, no mixing of units or aggregation rows.
+wide_year_table <- function(d,keys,years,value_col) {
+  stopifnot(all(c(keys,"year",value_col)%in%names(d)))
+  keys<-unique(keys);out<-unique(d[,keys,drop=FALSE])
+  for(y in years) {
+    v<-unique(d[d$year==y & !is.na(d$year),c(keys,value_col),drop=FALSE])
+    if(anyDuplicated(v[,keys,drop=FALSE]))stop("Duplicate year/species/sector rows in the prepared table; check the data.")
+    names(v)[ncol(v)]<-as.character(y)
+    if(nrow(v))out<-merge(out,v,by=keys,all.x=TRUE,sort=FALSE) else out[[as.character(y)]]<-rep(NA_real_,nrow(out))
+  }
+  if(nrow(out))out<-out[do.call(order,out[keys]),,drop=FALSE]
+  out[,c(keys,as.character(years)),drop=FALSE]
+}
+all_or_one <- function(x,selection,all_code="__ALL__") {
+  if(is.null(selection)||all_code%in%selection)rep(TRUE,length(x)) else x%in%selection
+}
+all_choices <- function(values,labels=values,all_label="All") c(setNames("__ALL__",all_label),named_choices(values,labels))
+# Point locations are based on the prepared coordinates; match a marker across all years.
+point_key <- function(lon,lat) sprintf("%.10f|%.10f",lon,lat)
+point_location_table <- function(p,totals,years,lon,lat) {
+  k<-point_key(lon,lat)
+  v<-p[point_key(p$lon,p$lat)==k,,drop=FALSE]
+  values<-vapply(years,function(y) {
+    z<-row_year(v,y)
+    if(nrow(z))sum(z$point_emission) else NA_real_
+  },numeric(1))
+  data.frame(year=years,value=values,unit=rep(field(totals,"unit",field(p,"unit")),length(years)),
+    status=ifelse(is.finite(values),"Available",ifelse(years%in%totals$year,"No record at location","Year unavailable")))
 }
 year_total_table <- function(d,ys,field_name,unit) {
   values<-vapply(ys,function(y) {
@@ -131,8 +228,8 @@ render_dt <- function(x) {
   if(!ncol(x)) x <- data.frame(Status="No records available")
   DT::datatable(x,rownames=FALSE,filter="top",options=list(pageLength=15,scrollX=TRUE))
 }
-app_theme <- tags$head(tags$style(HTML(".navbar-default{background:#123e55;border:0}.navbar-default .navbar-brand,.navbar-default .navbar-nav>li>a{color:#fff}.navbar-default .navbar-nav>.active>a{background:#d9eef2;color:#123e55}.year-card{border:1px solid #dbe5e9;border-radius:6px;padding:10px;background:white;margin-bottom:16px}.year-card h4{margin:0 0 9px;color:#123e55;font-weight:600}.well{background:#f4f8fa;border-color:#dbe5e9}.help-block{font-size:12px}.container-fluid{max-width:1800px}")))
-provider_control <- function(id="provider") selectInput(id,"Basemap",choices=c("Light"="CartoDB.Positron","OpenStreetMap"="OpenStreetMap","Dark"="CartoDB.DarkMatter"))
+app_theme <- tags$head(tags$style(HTML(".navbar-default{background:#123e55;border:0}.navbar-default .navbar-brand,.navbar-default .navbar-nav>li>a{color:#fff}.navbar-default .navbar-nav>.active>a{background:#d9eef2;color:#123e55}.year-card{border:1px solid #dbe5e9;border-radius:6px;padding:10px;background:white;margin-bottom:16px}.location-panel{border:1px solid #dbe5e9;background:#f7fbfc;border-radius:6px;padding:12px;margin:0 0 12px}.location-panel h4{margin-top:0}.year-card h4{margin:0 0 9px;color:#123e55;font-weight:600}.well{background:#f4f8fa;border-color:#dbe5e9}.help-block{font-size:12px}.container-fluid{max-width:1800px}")))
+provider_control <- function(id="provider") radioButtons(id,"Basemap",choices=basemap_choices,selected="OpenStreetMap.Mapnik")
 scale_controls <- function(prefix="") tagList(
   selectInput(paste0(prefix,"scale"),"Shared colour range",c("Robust (98th percentile)"="robust","Full data range"="full","Manual"="manual")),
   conditionalPanel(paste0("input.",prefix,"scale == 'manual'"),numericInput(paste0(prefix,"low"),"Minimum",0),numericInput(paste0(prefix,"high"),"Maximum",100)),
