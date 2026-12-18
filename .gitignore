@@ -1,0 +1,29 @@
+# All generated datasets, source geospatial files and large binary files.
+processed_data/
+.processed_build_*/
+.processed_old_*/
+*.tif
+*.tiff
+*.nc
+*.rds
+*.RData
+*.rdata
+*.zip
+*.gz
+*.shp
+*.shx
+*.dbf
+*.gpkg
+*.gif
+*.log
+# Credentials and local settings.
+.Rhistory
+.Ruserdata
+.Rproj.user/
+.Renviron
+.env
+.env.*
+config.local.R
+rsconnect/
+*.pem
+*.key

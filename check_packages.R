@@ -1,0 +1,6 @@
+required <- c("shiny","leaflet","terra","jsonlite","RColorBrewer","data.table","DT","htmlwidgets","htmltools","magrittr","rsconnect")
+ok <- vapply(required,requireNamespace,logical(1),quietly=TRUE)
+print(data.frame(package=required,installed=ok))
+if(!all(ok))stop("Missing packages: ",paste(required[!ok],collapse=", "),". Install them before running.")
+cat("R version:",R.version.string,"\n")
+print(terra::gdal())
