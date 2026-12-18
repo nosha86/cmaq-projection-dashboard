@@ -1,0 +1,241 @@
+# CMAQ projection dashboard (R Shiny)
+
+Air quality and emissions projections for DEFRA's 2030, 2035 and 2040 scenario years, with a 2025 concentration baseline. This repository follows the compliance dashboard's workflow: run R preparation on HX1, generate each application's `processed_data/`, test with R Shiny, then deploy the individual apps with `rsconnect`. It does not contain model evaluation, measurements or performance statistics.
+
+## What is included
+
+| Application directory | Purpose |
+|---|---|
+| `shinyapp_cmaq_maps_projection` | UK10 and UK2 total concentration, ISAM source contribution, absolute change and percentage change against the matching 2025 grid. |
+| `shinyapp_emep_emissions_projection` | EMEP annual emissions by country, pollutant, GNFR sector and year. |
+| `shinyapp_naei_emission_maps_projection` | NAEI area and point emissions, SNAP sectors and subsectors, country totals, projection factors and year comparisons. |
+| `shinyapp_main_projection` | Portal with links to the three deployed Shiny applications. |
+
+Each map page uses a common colour scale across available years, comparable side-by-side maps and synchronized pan/zoom. Missing layers are identified, not replaced by zero. All calculations use the source grid or annual emissions values, not the Web Mercator display image.
+
+```text
+cmaq-projection-dashboard/
+  config.R
+  s03.prepare/
+    common.R
+    prepare_cmaq_maps_projection.R
+    prepare_emep_emissions_projection.R
+    prepare_naei_emission_maps_projection.R
+  shinyapp_cmaq_maps_projection/
+    app.R
+    app_helpers.R
+    deploy.R
+    processed_data/           # generated locally
+  shinyapp_emep_emissions_projection/
+    app.R
+    app_helpers.R
+    deploy.R
+    processed_data/           # generated locally
+  shinyapp_naei_emission_maps_projection/
+    app.R
+    app_helpers.R
+    deploy.R
+    processed_data/           # generated locally
+  shinyapp_main_projection/
+    app.R
+    deploy.R
+  shared/app_helpers.R        # canonical shared helper, copied into each app
+  tests/test_projection.R
+  prepare.sh
+  prepare.csh
+  run_local.sh
+  deploy.sh
+  deploy.csh
+  setup_shinyapps.R
+  check_packages.R
+```
+
+## 1. Clone onto HX1
+
+Use your own shared DEFRA project data directory. The variable below is a placeholder, not a literal path. No private absolute HX1 paths are committed.
+
+```bash
+export CMAQ_DEFRA_ROOT=/path/to/your/defra
+cd "$CMAQ_DEFRA_ROOT/cmaq_proj_2030/postproc"
+git clone https://github.com/nosha86/cmaq-projection-dashboard.git s05.dashboard
+cd s05.dashboard
+```
+
+If cloned in this location, the default project root is three directories above the repository; exporting `CMAQ_DEFRA_ROOT` explicitly is still recommended. If the repo already exists locally, use `git pull --ff-only` instead of cloning again. Authenticate to a private GitHub repo with your own configured SSH key or GitHub token. Never put a token in the clone URL, shell script or Git repository.
+
+## 2. Activate the existing R environment
+
+Use the same R environment as the spatial compliance dashboards.
+
+```bash
+conda activate Rnew
+which Rscript
+Rscript check_packages.R
+```
+
+Required packages: shiny, leaflet, terra, jsonlite, RColorBrewer, data.table, DT, htmlwidgets, htmltools, magrittr and rsconnect. If a package is unavailable, install it into an appropriate writable R library, or create a separate conda environment rather than changing the working compliance environment without checking dependencies:
+
+```bash
+conda create -n Rprojection -c conda-forge r-base r-shiny r-leaflet r-terra r-jsonlite r-rcolorbrewer r-data.table r-dt r-htmlwidgets r-htmltools r-magrittr r-rsconnect
+conda activate Rprojection
+Rscript check_packages.R
+```
+
+Use a compute or interactive node for heavy raster and EMEP preparation, according to HX1's local usage rules. Ensure your project has enough scratch and persistent disk space for three years of data plus staging. The same environment must be active when running the preparation, app and deployment scripts.
+
+## 3. Confirm the data paths
+
+The default `config.R` expects this layout relative to `CMAQ_DEFRA_ROOT`:
+
+| Input | Relative path |
+|---|---|
+| 2025 total maps | `cmaq/postproc/s04.raster/s02.raster/out_2025/` |
+| Projection total maps | `cmaq_proj_2030/postproc/s03.raster/s02.raster/out_{year}/` |
+| Projection ISAM maps | `cmaq_proj_2030/postproc/s04.raster_isam/s02.raster/out_{year}/` |
+| EMEP | `emission/emep/projection/s02.rearrange/emission_{year}.txt` |
+| NAEI area | `emission/naei_projections/s01.project_rearrange/{year}/` |
+| NAEI points | `emission/naei_point_projection/s01.project/point_ems_all_meta_large_small_with_snapid_2025_2030_2035_2040_projected.csv` |
+| NAEI point factors | `emission/naei_point_projection/s01.project/point_source_projection_factors_2030_2035_2040.csv` |
+| Optional UK country polygons | `gis_new/uk_gis/uk_by_conuntry.shp` (NAME field) |
+
+Total files follow `defra_no2_cmaq_uk10_2030.tif`; ISAM files follow `defra_no2_PNT_sa_uk2_2030.tif`. Both domain codes are discovered. NAEI area files follow the original compliance convention `a07_nox_2030.tif` or `subsector_species_YYYY.tif`, directly under each annual directory. The preparation records unexpected or unreadable layers; review the log before deploying. If your actual NAEI names are different, update the parser or correct the filenames first. EMEP is a headerless whitespace-separated file with columns pollutant, sector, country, longitude, latitude and annual emission in tonnes. The point CSV is expected to contain `short_poll_name`, `snapid`, `Easting`, `Northing` and the projected `EmsToUse_YYYY` columns.
+
+You can make a private copy of `config.R` as `config.local.R` and use `export CMAQ_PROJ_CONFIG="$PWD/config.local.R"` to change paths or options without committing private details. `CMAQ_PROJ_OUTPUT_ROOT` optionally redirects all app-specific prepared-data directories (for tests or staging only; apps normally read their own local processed_data).
+
+## 4. Prepare the data
+
+From the repository root:
+
+```bash
+bash prepare.sh all
+```
+
+Or prepare the apps separately:
+
+```bash
+bash prepare.sh cmaq
+bash prepare.sh emep
+bash prepare.sh naei
+```
+
+These commands are equivalent to running the three `Rscript s03.prepare/prepare_*_projection.R` files individually. The `prepare.csh` wrapper is also available.
+
+The scripts create complete staging directories before replacing each application's prepared data. Run preparation when users are not actively using the local apps, then restart the apps. If a fatal error occurs before publication, the previous prepared directory remains intact. Missing planned years are normal; malformed files and mismatched grids appear in `quality.csv`. Set `strict=TRUE` in the local config if you want any QC error to prevent publication.
+
+Check the output and storage:
+
+```bash
+du -sh shinyapp_*/processed_data
+head -n 5 shinyapp_cmaq_maps_projection/processed_data/index.csv
+cat shinyapp_cmaq_maps_projection/processed_data/quality.csv
+cat shinyapp_emep_emissions_projection/processed_data/quality.csv
+cat shinyapp_naei_emission_maps_projection/processed_data/quality.csv
+```
+
+For 2040, neither placeholder rasters nor code changes are required. Its year label is already available. When maps arrive in the matching `out_2040` directories, rerun `bash prepare.sh cmaq`, inspect the index and QC messages, restart the local app or redeploy the existing CMAQ app name. EMEP and NAEI years are independent, so they may show 2040 emissions before CMAQ maps are ready.
+
+## 5. Test the Shiny apps on HX1
+
+First run the synthetic preparation test (no real source files needed):
+
+```bash
+Rscript tests/test_projection.R
+```
+
+Then run an app on a cluster node where interactive Shiny is permitted. Use separate terminals for separate apps.
+
+```bash
+bash run_local.sh cmaq 3838
+bash run_local.sh emep 3839
+bash run_local.sh naei 3840
+```
+
+Each listens only on 127.0.0.1 for safety. Use your authorised HX1 SSH access and site-defined connection method to forward a local port to the actual host running R. For example, **if** the app is running on the SSH endpoint itself, from your laptop:
+
+```bash
+ssh -N -L 3838:127.0.0.1:3838 YOUR_USER@YOUR_HX1_HOST
+```
+
+Open `http://127.0.0.1:3838` in your laptop browser. For an allocated compute node, use the site-approved SSH jump or port forwarding method rather than binding the app to a public network interface. Change the port if already taken. Use Ctrl+C in the Shiny terminal to stop the app. The main portal links to the deployed apps, so for local testing use each local port directly. Make sure the same year selections, coordinate queries, units and source types agree with your raw input.
+
+## 6. Deploy to shinyapps.io from HX1
+
+The deployment approach matches the separate R Shiny apps in the compliance workflow. You need permission to deploy to your account, a working rsconnect registration, a supported hosting plan, and authorisation to send the projected datasets to that service. The private GitHub setting does not make a Shiny deployment private. Set access restrictions in the hosting account before sharing sensitive project results.
+
+Check existing account configuration:
+
+```bash
+Rscript -e 'rsconnect::accounts()'
+```
+
+If already configured, just choose the account:
+
+```bash
+export SHINYAPPS_ACCOUNT=YOUR_ACCOUNT_NAME
+```
+
+If not configured, create a new token and secret in your shinyapps.io account settings. Enter them in the local shell without placing them in shell history:
+
+```bash
+export SHINYAPPS_ACCOUNT=YOUR_ACCOUNT_NAME
+read -rsp "Shinyapps token: " SHINYAPPS_TOKEN; echo
+read -rsp "Shinyapps secret: " SHINYAPPS_SECRET; echo
+export SHINYAPPS_TOKEN SHINYAPPS_SECRET
+Rscript setup_shinyapps.R
+unset SHINYAPPS_TOKEN SHINYAPPS_SECRET
+```
+
+Do not paste these credentials into any GitHub file. The rsconnect registration stays on HX1. To deploy all three data apps and then the portal:
+
+```bash
+bash deploy.sh all
+```
+
+Or, after testing each:
+
+```bash
+bash deploy.sh cmaq
+bash deploy.sh emep
+bash deploy.sh naei
+bash deploy.sh main
+```
+
+You can also `cd shinyapp_cmaq_maps_projection && Rscript deploy.R`. The `deploy.csh` wrapper uses the same scripts. Applications have the names `cmaq_maps_projection`, `emep_emissions_projection`, `naei_emission_maps_projection` and `cmaq_projection_dashboard`. The portal links to sibling applications in the same account. The deployed application URLs are printed by rsconnect; check them and the hosting access settings before distribution. The script uses an explicit file list and will not upload raw datasets, local credentials or the project config.
+
+Important: NAEI original GeoTIFFs can be very large. The full default bundle contains exact native rasters and preview rasters. Compare its size, projected runtime memory and the number of files against your hosting account limits before deployment. If the full bundle is too large, use a preview-only NAEI deployment:
+
+```bash
+CMAQ_NAEI_DEPLOY_PREVIEWS_ONLY=1 bash deploy.sh naei
+```
+
+This includes the downsampled display maps, annual point-source maps and precomputed exact native-grid totals. Native area maps and exact native-cell coordinate queries are explicitly unavailable on that deployed instance; the local HX1 app still has them. If the preview bundle is still too large, use an approved institutional Shiny host or a hosting plan that can accommodate it. Neither script promises that a hosting plan will accept the bundle. Avoid forcing larger upload limits without checking hosting rules.
+
+## Scientific definitions and outputs
+
+### CMAQ
+
+`index.csv` and `index.json` list each total, SA and difference layer. `*_original.tif` keeps native CRS and cell values. `*_meta.json` contains layer metadata. `summary_totals.csv` holds grid statistics (the sum field is not a meaningful mass or exposure estimate for concentrations). The app reports native grid means, range, 95th percentile and cell coverage, plus selected-coordinate values. The 2025 grid is matched by pollutant and domain. Differences are calculated before reprojection:
+
+Absolute = future concentration − 2025 concentration.
+
+Percentage = 100 × (future − 2025) / 2025, only where both are finite and 2025 exceeds the configured minimum (zero by default). No resampling is applied to mismatched model grids; the difference is omitted and logged. Missing data remains missing. A positive difference is red, a negative difference blue, with symmetric common colour breaks. ISAM is displayed as supplied, not rescaled to make the tags sum to totals. BCO = boundary conditions; PNT = point; S7 = SNAP 7 road transport; SEA = sea salt; OTH = other. ISAM NO is included even when no matching total NO map exists.
+
+Concentration units are inherited from the original compliance map configuration: µg/m³ for NO2, NO, NOx, PM10, PM2.5, O3, SO2, CO and benzene; ng/m³ for As, Cd, Ni, Pb and BaP. These are labels, not conversions. Check source metadata for the exact CO units and O3 metric before scientific interpretation. Each domain is compared only against its own baseline. Default map scales use the largest per-year 98th percentile of absolute cell values for the selection; a full-range or manual option is available. Saturation affects display only.
+
+### EMEP
+
+`map_totals.csv`, `country_sector_totals.csv`, `country_pollutant_totals.csv`, `summary_table.csv` and `country_points.csv` contain aggregated annual emissions. Each country's location is the centre of its unique grid coordinates across available years. These maps show country totals, not grid cells. ALL_SECTORS is calculated from individual sectors where present and uses a provided aggregate only when no constituents exist. Annual emissions are tonnes, as in compliance. If an explicit aggregate sector appears, it is not counted a second time. No 2025 EMEP is assumed because only 2030–2040 inputs were supplied.
+
+### NAEI
+
+`index.csv`, `index.json`, original TIFFs, WGS84 display previews and layer metadata follow the existing preparation approach. The preview averages neighbouring cells (when needed), then reprojects with nearest neighbour for display only; exact statistics and coordinate queries use native TIFFs. Native totals sum supplied annual per-cell values without another scaling or density-to-mass conversion. Check the actual raster metadata and units before interpretation. The sector-specific area totals are in `summary_totals.csv`; `all_main_totals.csv` computes total a01–a11 only when all 11 layers are available. Never sum main sectors alongside overlapping subsectors. Country totals use cell-centre assignment to country polygons. Cells outside polygons are not assigned. `scaling_factors.csv` is a descriptive ratio of area totals to 2030, not a second projection factor.
+
+`point_sources.csv` contains locations grouped by species, year, SNAP and location. `point_totals.csv` retains total emissions (including rows without usable coordinates), mapped and unmapped emissions, and record counts. The annual `EmsToUse_YYYY` columns are already projected; do not multiply by the separate factors again. Coordinates are transformed from British National Grid (EPSG:27700). `point_factors.csv` retains the source/activity identifiers, factor status, species and factor for each year. Factor rows are for inspection, not mapped emissions.
+
+NAEI units follow compliance: tonnes for NOx, VOC, PM10, PM2.5, CO, SO2 and NH3; kg for As, BaP, benzene, Cd, Ni and Pb. Unknown species retain source-unit labels.
+
+## Maintenance
+
+After adding 2040, normally only re-run preparation and deploy the changed app. Do not commit large generated `processed_data/` or raw GeoTIFFs. Git tracks source code only; deployment carries the prepared data separately.
+
+When modifying shared helpers, copy `shared/app_helpers.R` to the three data app folders so each remains deployable standalone. Test the actual data on HX1; this repository includes synthetic preparation checks but cannot establish that the cluster's data paths, raster CRS, exact emissions naming, data sizes or hosting settings are correct without running there.
