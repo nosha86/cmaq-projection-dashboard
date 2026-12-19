@@ -83,14 +83,30 @@ map_sync <- function(m,group) {
   # Register in browser and copy pan/zoom to other currently visible maps in this group.
   htmlwidgets::onRender(m, "function(el,x,data){var m=this;if(m.getContainer){m.getContainer().style.cursor='crosshair';}m.on('click',function(e){if(window.Shiny)Shiny.setInputValue(el.id+'_location_click',{lat:e.latlng.lat,lng:e.latlng.lng,nonce:Date.now()+Math.random()},{priority:'event'});});window.projectionMaps=window.projectionMaps||{}; var g=window.projectionMaps[data]||{};window.projectionMaps[data]=g;g[el.id]=m;m.on('moveend',function(){if(g._busy)return;g._busy=true;Object.keys(g).forEach(function(k){if(k==='_busy'||g[k]===m||!document.getElementById(k))return;var n=g[k];try{if(n.getZoom()!==m.getZoom()||n.getCenter().distanceTo(m.getCenter())>1)n.setView(m.getCenter(),m.getZoom(),{animate:false});}catch(e){}});g._busy=false;});}",data=group)
 }
+# Leaflet draws PNGs on a spherical Web Mercator basemap. Warp the cell
+# values first, then let Leaflet derive bounds from the *warped* raster.
+# Passing a native LCC/BNG raster with project=TRUE can place the warped
+# image at the extent of the transformed native corners instead.
+web_mercator_raster <- function(r) {
+  target <- terra::rast(nrows=1,ncols=1,xmin=0,xmax=1,ymin=0,ymax=1,crs="EPSG:3857")
+  already <- terra::compareGeom(r,target,lyrs=FALSE,crs=TRUE,ext=FALSE,
+                                rowcol=FALSE,res=FALSE,stopOnError=FALSE)
+  if(isTRUE(already)) return(r)
+  terra::project(r,"EPSG:3857",method="near")
+}
+add_aligned_raster <- function(m,r,colors,opacity) {
+  warped <- web_mercator_raster(r)
+  # SpatRaster retains its real metre-based extent and CRS. Do NOT relabel
+  # its coordinates as WGS84 or reproject the pixels a second time.
+  leaflet::addRasterImage(m,warped,colors=colors,opacity=opacity,
+                          project=FALSE,method="ngb",maxBytes=32*1024^2)
+}
 map_raster <- function(d,scale,provider,opacity,b,group,legend_title=NULL) {
   m<-map_base(provider,b)
   if(!nrow(d))return(map_sync(m %>% addControl("Data not available",position="topright"),group))
   p<-file.path(data_dir,d$display_file[1])
   if(!file.exists(p))return(map_sync(m %>% addControl("Prepared raster missing",position="topright"),group))
-  r<-terra::rast(p)
-  # Leaflet expects Web Mercator; nearest-neighbour keeps cell values for display.
-  m<-tryCatch(m %>% addRasterImage(r,colors=scale$pal,opacity=opacity,method="ngb",maxBytes=32*1024^2),
+  m<-tryCatch(add_aligned_raster(m,terra::rast(p),colors=scale$pal,opacity=opacity),
       error=function(e)m %>% addControl(paste("Raster display error:",htmltools::htmlEscape(conditionMessage(e))),position="topright"))
   m<-m %>% addLegend(colors=scale$colors,labels=scale$labels,
                      title=if(is.null(legend_title))d$unit[1] else legend_title,opacity=1,position="bottomright")

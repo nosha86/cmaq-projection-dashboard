@@ -230,7 +230,7 @@ Concentration units are inherited from the original compliance map configuration
 
 ### NAEI
 
-`index.csv`, `index.json`, original TIFFs, WGS84 display previews and layer metadata follow the existing preparation approach. The preview averages neighbouring cells (when needed), then reprojects with nearest neighbour for display only; exact statistics and coordinate queries use native TIFFs. Native totals sum supplied annual per-cell values without another scaling or density-to-mass conversion. Check the actual raster metadata and units before interpretation. The sector-specific area totals are in `summary_totals.csv`; `all_main_totals.csv` computes total a01–a11 only when all 11 layers are available. Never sum main sectors alongside overlapping subsectors. Country totals use cell-centre assignment to country polygons. Cells outside polygons are not assigned. `scaling_factors.csv` is a descriptive ratio of area totals to the actual 2025 reference, not a second projection factor. It also reports absolute and percentage change. The 2025 area maps use the actual reference TIFFs; point emissions use the existing EmsToUse_2025 column. Both map tabs and independent emissions tables compare all available years against 2025. Cell-level changes require matching native grids. Annual totals use the original annual rasters. No extra area-difference GeoTIFF copies are generated.
+`index.csv`, `index.json`, original TIFFs, Web Mercator (EPSG:3857) display previews and layer metadata follow the existing preparation approach. The preview averages neighbouring cells (when needed), then reprojects directly to EPSG:3857 with nearest neighbour for display only; exact statistics and coordinate queries use native TIFFs. Native totals sum supplied annual per-cell values without another scaling or density-to-mass conversion. Check the actual raster metadata and units before interpretation. The sector-specific area totals are in `summary_totals.csv`; `all_main_totals.csv` computes total a01–a11 only when all 11 layers are available. Never sum main sectors alongside overlapping subsectors. Country totals use cell-centre assignment to country polygons. Cells outside polygons are not assigned. `scaling_factors.csv` is a descriptive ratio of area totals to the actual 2025 reference, not a second projection factor. It also reports absolute and percentage change. The 2025 area maps use the actual reference TIFFs; point emissions use the existing EmsToUse_2025 column. Both map tabs and independent emissions tables compare all available years against 2025. Cell-level changes require matching native grids. Annual totals use the original annual rasters. No extra area-difference GeoTIFF copies are generated.
 
 `point_sources.csv` contains locations grouped by species, year, SNAP and location. `point_totals.csv` retains total emissions (including rows without usable coordinates), mapped and unmapped emissions, and record counts. The annual `EmsToUse_YYYY` columns are already projected; do not multiply by the separate factors again. Coordinates are transformed from British National Grid (EPSG:27700). `point_factors.csv` retains the source/activity identifiers, factor status, species and factor for each year. Factor rows are for inspection, not mapped emissions.
 
@@ -318,3 +318,29 @@ bash deploy.sh naei
 ```
 
 For a private config override, also add the new `naei_baseline_area` path and keep `emep_blank_as_zero=FALSE`. These commands regenerate only the two emissions datasets. Exact NAEI area location queries require the full deployment and enough hosting capacity, especially now that it includes 2025 native rasters.
+
+
+## Raster overlay alignment on the basemap
+
+The geographic map and its raster image must use the same Web Mercator grid (EPSG:3857). Leaflet's automatic raster reprojection can calculate image bounds from the four native-grid corners before warping. For curved projected grid edges (such as CMAQ Lambert conformal conic or NAEI British National Grid), the actual warped raster extent can differ. This can shift or stretch the visual overlay relative to an otherwise correct coordinate query.
+
+The shared map helper now warps the raster first with nearest-neighbour resampling and then calls `addRasterImage(..., project=FALSE)` on the projected SpatRaster. Leaflet derives the image bounds from that raster's actual extent. The native raster CRS, values, difference calculations, statistics and click queries remain unchanged. The map does not need a manual longitude/latitude offset. CMAQ uses its existing native TIFFs; re-preparation of CMAQ data is not required for this correction. NAEI preparation now saves direct EPSG:3857 previews (`*_mercator.tif`) instead of the previous intermediate WGS84 rasters. Existing indexed WGS84 previews also work with the revised placement helper, but regenerating them from native inputs avoids a second resampling.
+
+After updating the source on HX1, test the corrected Leaflet bounds against the actual prepared CMAQ rasters before redeployment:
+
+```bash
+Rscript tests/check_overlay_alignment.R
+bash deploy.sh cmaq
+```
+
+The diagnostic selects one prepared total raster per available domain. It prints the maximum difference between the old transformed-corner bounds and the correctly warped extent, and verifies that Leaflet's new serialized image bounds match the actual EPSG:3857 extent to within 0.1 m. To test a specific existing TIFF or several TIFFs, supply their paths as command-line arguments. The diagnostic uses real rasters, does not alter them, and does not generate dashboard data.
+
+To update the NAEI area previews and deploy the emissions app:
+
+```bash
+bash prepare.sh naei
+unset CMAQ_NAEI_DEPLOY_PREVIEWS_ONLY
+bash deploy.sh naei
+```
+
+Display rasters are still resampled images: thin cell boundaries can differ from the native grid by a fraction of a displayed pixel, and the coarser NAEI preview can average multiple native cells. Click values always come from the unmodified original TIFF when included in the deployment. The EMEP country maps and point-emission markers do not use raster image overlays and do not require redeployment for this fix.

@@ -151,8 +151,10 @@ map_bounds <- function(r) {
 preview_write <- function(r,p,max_cells) {
   f <- max(1L,ceiling(sqrt(terra::ncell(r)/max_cells)))
   small <- if(f>1L) terra::aggregate(r,fact=f,fun=mean,na.rm=TRUE) else r
-  wgs <- terra::project(small,"EPSG:4326",method="near")
-  terra::writeRaster(wgs,p,overwrite=TRUE,datatype="FLT4S",
+  # Produce the image's final Web Mercator grid directly from the native
+  # data. No intermediate longitude/latitude raster or second warp in Shiny.
+  mercator <- terra::project(small,"EPSG:3857",method="near")
+  terra::writeRaster(mercator,p,overwrite=TRUE,datatype="FLT4S",
     gdal=c("COMPRESS=DEFLATE","PREDICTOR=3","TILED=YES","BIGTIFF=IF_SAFER"))
 }
 write_layer <- function(r,stage,kind,year,domain,pollutant,sector,config_tbl,source,extra=list(),preview=FALSE,max_cells=250000L) {
@@ -164,7 +166,7 @@ write_layer <- function(r,stage,kind,year,domain,pollutant,sector,config_tbl,sou
   native_write(r,file.path(stage,file))
   display <- file
   if (preview) {
-    display <- paste0(key,"_wgs84.tif")
+    display <- paste0(key,"_mercator.tif")
     preview_write(r,file.path(stage,display),max_cells)
   }
   bounds <- map_bounds(r)
