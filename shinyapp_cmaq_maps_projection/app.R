@@ -2,9 +2,57 @@ source("app_helpers.R",local=TRUE)
 idx <- read_data("index.csv")
 yr <- read_data("years.csv")
 quality <- read_data("quality.csv")
+isam_audit <- read_data("isam_audit.csv")
 if(!nrow(idx)) stop("Run prepare.sh cmaq and restart this app.")
 # Empty sector strings read as NA; never treat a missing map as zero.
 idx$sector[is.na(idx$sector)] <- ""
+# Only use verified, individually keyed SA rasters. Old prepared bundles must
+# be rebuilt so their native source pixels are checked before display.
+sa_rows <- which(idx$type=="SA")
+if(!"isam_status"%in%names(idx)) idx$isam_status <- ifelse(idx$type=="SA","ISAM source audit required; rerun preparation","Not applicable")
+if(!"isam_blocked"%in%names(idx)) idx$isam_blocked <- idx$type=="SA"
+idx$isam_blocked <- as.logical(idx$isam_blocked)
+idx$isam_blocked[is.na(idx$isam_blocked)] <- TRUE
+idx$isam_status <- as.character(idx$isam_status)
+idx$isam_status[is.na(idx$isam_status)] <- "ISAM source audit required; rerun preparation"
+if(length(sa_rows)) {
+  z <- idx[sa_rows,,drop=FALSE]
+  expected_key <- paste("SA",z$domain,z$pollutant_tag,z$sector,z$year,sep="_")
+  expected_file <- paste0(expected_key,"_original.tif")
+  expected_source <- paste0("defra_",z$pollutant_tag,"_",z$sector,"_sa_",z$domain,"_",z$year,".tif")
+  valid <- nzchar(z$sector) & z$key==expected_key & z$file==expected_file & z$display_file==expected_file &
+    tolower(z$source_file)==tolower(expected_source) &
+    !(duplicated(z$key)|duplicated(z$key,fromLast=TRUE)) &
+    !(duplicated(idx$file)|duplicated(idx$file,fromLast=TRUE))[sa_rows]
+  bad <- sa_rows[is.na(valid)|!valid]
+  idx$isam_blocked[bad] <- TRUE
+  idx$isam_status[bad] <- "Invalid or ambiguous sector raster mapping; rerun preparation"
+  if(!nrow(isam_audit)) {
+    idx$isam_blocked[sa_rows] <- TRUE
+    idx$isam_status[sa_rows] <- "ISAM source audit required; rerun preparation"
+  } else {
+    k <- match(idx$key[sa_rows],isam_audit$key)
+    verified <- !is.na(k) & !is.na(isam_audit$prepared_check[k]) & isam_audit$prepared_check[k]=="Exact match" &
+      !is.na(isam_audit$blocked[k]) & !as.logical(isam_audit$blocked[k])
+    x <- sa_rows[is.na(verified)|!verified]
+    # Keep the more specific preparation status where available.
+    need <- x[!idx$isam_blocked[x]]
+    idx$isam_status[need] <- "Missing or failed source matching audit; rerun preparation"
+    idx$isam_blocked[x] <- TRUE
+  }
+}
+blocked_layer <- function(d) nrow(d)==1L && isTRUE(d$isam_blocked[1])
+cmaq_sample <- function(d,lon,lat) {
+  if(nrow(d)>1L) return(list(value=NA_real_,status="Ambiguous layer selection"))
+  if(blocked_layer(d)) return(list(value=NA_real_,status=d$isam_status[1]))
+  native_sample(d,lon,lat)
+}
+cmaq_location_table <- function(d,years,lon,lat) {
+  rr <- lapply(years,function(y)cmaq_sample(row_year(d,y),lon,lat))
+  data.frame(year=years,value=vapply(rr,function(x)x$value,numeric(1)),
+    unit=rep(field(d,"unit"),length(years)),status=vapply(rr,function(x)x$status,character(1)))
+}
+
 ys <- sort(unique(yr$year))
 baseline <- min(ys)
 future <- setdiff(ys,baseline)
@@ -38,7 +86,7 @@ ui <- navbarPage("CMAQ | Projection maps",id="nav",header=app_theme,
       helpText("These controls are independent of the Year comparison map tab.")),
     mainPanel(width=9,plotOutput("mean_plot",height="380px"),uiOutput("stats_note"),
       downloadButton("stats_dl","Download selected statistics"),DTOutput("stats_table")))),
-  tabPanel("Data availability",h4("Prepared layers"),DTOutput("availability"),h4("Preparation messages"),DTOutput("quality")))
+  tabPanel("Data availability",h4("Prepared layers"),DTOutput("availability"),h4("ISAM source verification"),DTOutput("isam_audit"),h4("Preparation messages"),DTOutput("quality")))
 server <- function(input,output,session) {
   base_sel <- reactive({req(input$domain,input$kind); idx[idx$domain==input$domain & idx$type==input$kind,,drop=FALSE]})
   observeEvent(base_sel(),{
@@ -64,12 +112,16 @@ server <- function(input,output,session) {
   show_years<-reactive(sort(as.integer(input$years)))
   scale<-reactive({
     d<-selected();pn<-if(identical(input$palette,"default"))field(d,"palette","YlOrRd") else input$palette
-    common_scale(d,input$scale,input$low,input$high,startsWith(input$kind,"DIFF"),pn,input$bins)
+    common_scale(d[!d$isam_blocked,,drop=FALSE],input$scale,input$low,input$high,startsWith(input$kind,"DIFF"),pn,input$bins)
   })
   output$selection<-renderUI({
     d<-selected();if(!nrow(d))return(div(class="alert alert-warning","No prepared layers for this selection."))
-    tagList(h3(paste(toupper(input$domain),field(d,"pollutant"),names(types)[match(input$kind,types)],sep=" | ")),
-      p(paste("Unit:",field(d,"unit"),"• Available years:",paste(d$year,collapse=", "))),
+    title <- paste(toupper(input$domain),field(d,"pollutant"),names(types)[match(input$kind,types)],sep=" | ")
+    if(identical(input$kind,"SA")) title <- paste(title,field(d,"sector_description"),sep=" | ")
+    tagList(h3(title),
+      p(paste("Unit:",field(d,"unit"),"• Prepared years:",paste(d$year,collapse=", "))),
+      if(any(d$isam_blocked)) div(class="alert alert-warning",
+        "Unverified ISAM rasters are withheld from maps, statistics and coordinate queries. See Data availability for the exact source-check results."),
       if(input$kind=="DIFF_PCT")p(paste("100 × (projection −",baseline,") /",baseline,"; zero or missing baseline cells are excluded.")))
   })
   loc<-reactiveVal(NULL)
@@ -79,8 +131,21 @@ server <- function(input,output,session) {
     year<-y; id<-paste0("map",year)
     output[[id]]<-renderLeaflet({
       d<-selected()
-      m<-map_raster(row_year(d,year),scale(),isolate(input$provider),input$opacity,bounds_for(d),"cmaq")
-      mark_query(m,isolate(loc()))
+      z<-row_year(d,year)
+      m<-if(nrow(z)>1L || blocked_layer(z)) {
+        msg<-if(nrow(z)>1L) "Ambiguous sector raster" else z$isam_status[1]
+        map_sync(map_base(isolate(input$provider),bounds_for(d)) %>%
+          addControl(htmltools::htmlEscape(msg),position="topright"),"cmaq")
+      } else map_raster(z,scale(),isolate(input$provider),input$opacity,bounds_for(d),"cmaq")
+      q<-isolate(loc());m<-mark_query(m,q)
+      if(!is.null(q)) {
+        ids<-map_ids("map",show_years())
+        target<-if(!is.null(q$id)&&q$id%in%ids) q$id else head(ids,1L)
+        if(length(target)&&id==target) m<-m %>% addPopups(lng=q$lng,lat=q$lat,
+          popup=location_popup(query_title(),q,isolate(point_table())),group="query-popup",
+          options=popupOptions(autoPan=FALSE,maxWidth=480,closeButton=TRUE))
+      }
+      m
     })
     observeEvent(input[[paste0(id,"_location_click")]],{
       record_query(session,loc,input[[paste0(id,"_location_click")]],id)
@@ -93,22 +158,27 @@ server <- function(input,output,session) {
   })
   point_table<-reactive({
     q<-loc();req(q)
-    location_table(selected(),applicable_years(),q$lng,q$lat)
+    cmaq_location_table(selected(),applicable_years(),q$lng,q$lat)
   })
   output$location_label<-renderUI({q<-loc();if(is.null(q))return(helpText("No location selected."));tags$strong(coordinate_label(q))})
   output$point_table<-renderDT({req(loc());render_dt(point_table())})
+  query_title<-reactive({
+    d<-selected()
+    title<-paste(toupper(input$domain),field(d,"pollutant"),names(types)[match(input$kind,types)],sep=" | ")
+    if(identical(input$kind,"SA"))paste(title,field(d,"sector_description"),sep=" | ") else title
+  })
   observeEvent(loc(),{
-    d<-selected();q<-loc()
-    show_query_popup(session,map_ids("map",show_years()),q,point_table(),
-      paste(toupper(input$domain),field(d,"pollutant"),names(types)[match(input$kind,types)],
-        if(input$kind=="SA")field(d,"sector_description") else "",sep=" | "))
+    q<-loc()
+    show_query_popup(session,map_ids("map",show_years()),q,point_table(),query_title())
   })
   output$sector_values<-renderDT({
     q<-loc();req(q,input$kind=="SA",input$pollutant)
     d<-idx[idx$type=="SA"&idx$domain==input$domain&idx$pollutant_tag==input$pollutant&idx$year%in%applicable_years(),,drop=FALSE]
     if(!nrow(d))return(render_dt(data.frame()))
-    d$value<-vapply(seq_len(nrow(d)),function(i)native_value(d[i,],q$lng,q$lat),numeric(1))
-    render_dt(d[,c("year","sector_description","value","unit")])
+    samples<-lapply(seq_len(nrow(d)),function(i)cmaq_sample(d[i,,drop=FALSE],q$lng,q$lat))
+    d$value<-vapply(samples,function(x)x$value,numeric(1))
+    d$status<-vapply(samples,function(x)x$status,character(1))
+    render_dt(d[,c("year","sector","sector_description","value","unit","status","source_file")])
   })
   output$native_maps<-renderPlot({
     d<-selected();sc<-scale();years<-show_years();validate(need(length(years)>0,"Choose at least one year."))
@@ -116,6 +186,7 @@ server <- function(input,output,session) {
     for(y in years){
       z<-row_year(d,y)
       if(!nrow(z)){plot.new();title(paste(y,"not available"));next}
+      if(nrow(z)>1L||blocked_layer(z)){plot.new();title(paste(y,"ISAM raster not verified"));next}
       r<-terra::rast(file.path(data_dir,z$file[1]))
       terra::plot(terra::clamp(r,lower=sc$low,upper=sc$high,values=TRUE),breaks=sc$breaks,col=sc$colors,main=paste(y,z$pollutant[1],z$unit[1]))
     }
@@ -147,12 +218,14 @@ server <- function(input,output,session) {
     d<-stats_base()
     d<-d[all_or_one(d$pollutant_tag,input$stats_pollutant)&d$year%in%as.integer(input$stats_years),,drop=FALSE]
     if(identical(input$stats_kind,"SA"))d<-d[all_or_one(d$sector,input$stats_sector),,drop=FALSE]
+    for(col in intersect(c("mean","minimum","p95","maximum","total","q98_abs","n_valid","n_cells"),names(d)))
+      d[[col]][d$isam_blocked]<-NA
     d[order(d$pollutant_tag,d$domain,d$sector,d$year),,drop=FALSE]
   })
   stats<-reactive({
     d<-stats_selected()
     columns<-intersect(c("year","domain","type","pollutant","sector_description","unit","mean","minimum","p95","maximum",
-       "n_valid","n_cells","n_overlap","baseline_overlap_mean","projection_overlap_mean"),names(d))
+       "n_valid","n_cells","n_overlap","baseline_overlap_mean","projection_overlap_mean","isam_status"),names(d))
     d[,columns,drop=FALSE]
   })
   output$stats_table<-renderDT(render_dt(stats()))
@@ -175,7 +248,8 @@ server <- function(input,output,session) {
     legend("topright",legend=groups,col=cols,lty=1,pch=19,cex=.8,bg="white")
   })
   output$stats_note<-renderUI(helpText("Means are unweighted means of finite native grid cells, not population- or area-weighted exposure metrics. Difference means use only common valid cells. Missing years have no statistics."))
-  output$availability<-renderDT(render_dt(idx[,intersect(c("year","domain","type","pollutant","sector_description","unit","source_file","n_valid"),names(idx))]))
+  output$availability<-renderDT(render_dt(idx[,intersect(c("year","domain","type","pollutant","sector_description","unit","source_file","file","n_valid","isam_status","isam_blocked"),names(idx))]))
+  output$isam_audit<-renderDT(render_dt(isam_audit))
   output$quality<-renderDT(render_dt(quality))
 }
 shinyApp(ui,server)

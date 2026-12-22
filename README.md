@@ -344,3 +344,33 @@ bash deploy.sh naei
 ```
 
 Display rasters are still resampled images: thin cell boundaries can differ from the native grid by a fraction of a displayed pixel, and the coarser NAEI preview can average multiple native cells. Click values always come from the unmodified original TIFF when included in the deployment. The EMEP country maps and point-emission markers do not use raster image overlays and do not require redeployment for this fix.
+
+
+## ISAM source integrity and repeated sector maps
+
+A correctly named ISAM TIFF can still contain another sector's data. The dashboard now checks original and prepared native rasters cell by cell, including the finite-cell mask and grid geometry. Each year/domain/pollutant/sector key must map to its own expected source and prepared file; ambiguous keys are excluded. Duplicate **nonzero** entire rasters across different sectors are treated as unverified, not silently presented as valid. All genuinely zero sectors remain valid even if several zero arrays are identical. An exact nonzero match to a matching total concentration raster is separately flagged for inspection; it is not by itself proof of an error.
+
+The source and prepared checks are recorded in `shinyapp_cmaq_maps_projection/processed_data/isam_audit.csv`, including the source filename, minimum/mean/maximum, duplicate tags, total match and exact source-to-prepared status. The app withholds failed ISAM maps, click values, native plots and statistics, and shows a reason. Other valid layers remain available. There is no copying of a first tag, arbitrary division of a total, or invented contribution. The map heading and popup identify the actual selected tag; the all-sector location table includes the sector code and source file.
+
+To diagnose the existing dataset before changing it, pull the updated code and run the following on HX1, with the same configured input root and output root used for preparation:
+
+```bash
+Rscript tests/check_isam_inputs.R no2 uk10 2030
+```
+
+Without the three filters, the diagnostic checks all available domains, pollutants and projection years:
+
+```bash
+Rscript tests/check_isam_inputs.R
+```
+
+The diagnostic is read-only and returns exit status 2 when an affected sector fails verification. If the `source_duplicate_with` column is populated, the original sector-specific GeoTIFFs already repeat a nonzero array. Go back to the ISAM combine/raster-export process and regenerate the affected sector TIFFs from their correct tagged variables. The dashboard cannot reconstruct missing sector information from a duplicated array. If source arrays are distinct but `prepared_check` reports a mismatch, the local prepared bundle is stale or incorrect; rebuild it and recheck. No reprocessing of emissions is needed.
+
+```bash
+bash prepare.sh cmaq
+Rscript tests/check_isam_inputs.R
+cat shinyapp_cmaq_maps_projection/processed_data/isam_audit.csv
+bash deploy.sh cmaq
+```
+
+Rebuild before deploying the revised app, as earlier prepared bundles lack the source audit. The default non-strict preparation still publishes valid totals and valid sectors, while withholding suspect layers with an explicit status. Strict preparation (`strict=TRUE`) retains the previous bundle if there are errors. Never interpret blocked sectors as zero or use their values in source attribution.

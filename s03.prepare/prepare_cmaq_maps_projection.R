@@ -4,35 +4,11 @@ root <- normalizePath(file.path(dirname(script),".."),mustWork=TRUE)
 source(file.path(root,"s03.prepare","common.R"))
 cfg <- load_projection_config(root)
 
-parse_map <- function(path, kind, expected_year) {
-  rx <- if(kind=="TOTAL") "^defra_([[:alnum:]]+)_cmaq_(uk10|uk2)_([0-9]{4})\\.tif$" else
-    "^defra_([[:alnum:]]+)_([[:alnum:]]+)_sa_(uk10|uk2)_([0-9]{4})\\.tif$"
-  m <- regmatches(basename(path),regexec(rx,basename(path),ignore.case=TRUE))[[1]]
-  if (!length(m)) return(NULL)
-  out <- if(kind=="TOTAL") list(p=tolower(m[2]),sector="",domain=tolower(m[3]),year=as.integer(m[4])) else
-    list(p=tolower(m[2]),sector=toupper(m[3]),domain=tolower(m[4]),year=as.integer(m[5]))
-  if(out$year!=expected_year || !out$domain %in% cfg$domains) return(NULL)
-  out
-}
+source(file.path(root,"s03.prepare","cmaq_isam_audit.R"))
+
 with_stage(cfg,"shinyapp_cmaq_maps_projection",function(stage,qc) {
-  rows <- list(); sources <- list()
-  scan <- function(dir,kind,year) {
-    if(!dir.exists(dir)) {qc_add(qc,"info",kind,year,dir,"Directory not available yet."); return(invisible(NULL))}
-    files <- list.files(dir,pattern="\\.tif$",full.names=TRUE,ignore.case=TRUE)
-    n <- 0L
-    for(p in files) {
-      inf <- parse_map(p,kind,year); if(is.null(inf)) next
-      key <- paste(kind,inf$domain,inf$p,inf$sector,inf$year,sep="|")
-      if(!is.null(sources[[key]])) {qc_add(qc,"error",kind,year,p,"Duplicate map key; first retained."); next}
-      sources[[key]] <<- list(path=p,kind=kind,info=inf); n<-n+1L
-    }
-    if(!n) qc_add(qc,"info",kind,year,dir,"No matching maps yet.")
-  }
-  scan(cfg$baseline_total,"TOTAL",cfg$baseline_year)
-  for(y in cfg$years) {
-    scan(year_path(cfg$projection_total,y),"TOTAL",y)
-    scan(year_path(cfg$projection_isam,y),"SA",y)
-  }
+  rows <- list()
+  sources <- scan_cmaq_sources(cfg,qc)
   for(key in names(sources)) {
     x <- sources[[key]]; p <- x$path; inf <- x$info; kind <- x$kind
     cat("Processing",basename(p),"\n")
@@ -68,8 +44,27 @@ with_stage(cfg,"shinyapp_cmaq_maps_projection",function(stage,qc) {
   }
   index <- bind_rows(rows)
   if(!nrow(index)) stop("No concentration maps prepared. Check source paths.")
+  # Verify every ISAM source and its prepared copy before any output is published.
+  audit <- audit_isam(sources,index,stage)
+  index$isam_status <- ifelse(index$type=="SA","ISAM audit required","Not applicable")
+  index$isam_blocked <- index$type=="SA"
+  for(i in seq_len(nrow(audit))) {
+    a <- audit[i,,drop=FALSE]
+    matches <- which(index$key==a$key)
+    if(length(matches)) {
+      index$isam_status[matches] <- a$status
+      index$isam_blocked[matches] <- a$blocked
+    }
+    if(isTRUE(a$blocked)) qc_add(qc,"error","ISAM_AUDIT",a$year,a$source_file,a$status)
+    else if(isTRUE(a$matches_total)) qc_add(qc,"warning","ISAM_AUDIT",a$year,a$source_file,a$status)
+  }
+  write_csv(audit,file.path(stage,"isam_audit.csv"))
   write_index(index,stage)
-  write_csv(index,file.path(stage,"summary_totals.csv"))
+  validated_summary <- data.table::copy(index)
+  blocked_rows <- which(validated_summary$isam_blocked)
+  if(length(blocked_rows)) for(col in intersect(c("mean","minimum","p95","maximum","total","q98_abs","n_valid","n_cells"),names(validated_summary)))
+    data.table::set(validated_summary,i=blocked_rows,j=col,value=NA)
+  write_csv(validated_summary,file.path(stage,"summary_totals.csv"))
   write_csv(data.frame(year=c(cfg$baseline_year,cfg$years),role=c("baseline",rep("projection",length(cfg$years)))),
             file.path(stage,"years.csv"))
   jsonlite::write_json(list(baseline_year=cfg$baseline_year,projection_years=cfg$years,domains=cfg$domains,
